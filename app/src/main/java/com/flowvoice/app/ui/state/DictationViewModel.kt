@@ -13,6 +13,7 @@ import com.flowvoice.app.domain.model.ToneMode
 import com.flowvoice.app.domain.model.Transcript
 import com.flowvoice.app.domain.repository.TranscriptionRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +60,9 @@ class DictationViewModel @Inject constructor(
     private var pendingRetryFile: File? = null
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            voiceRecorder.pruneStaleFiles()
+        }
         viewModelScope.launch {
             repository.observeHistory().collect { items ->
                 _uiState.update { state ->
@@ -289,7 +293,9 @@ class DictationViewModel @Inject constructor(
 
     override fun onCleared() {
         stopTimer()
-        voiceRecorder.cancel()
+        if (_uiState.value.isRecording) {
+            voiceRecorder.cancel()
+        }
         pendingRetryFile?.delete()
         super.onCleared()
     }

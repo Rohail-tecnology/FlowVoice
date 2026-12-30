@@ -25,8 +25,8 @@ android {
         applicationId = "com.flowvoice.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.3.1"
         buildConfigField("String", "DEFAULT_GROQ_API_KEY", "\"\"")
     }
 
@@ -86,7 +86,7 @@ dependencies {
     ksp("com.google.dagger:hilt-android-compiler:2.52")
     implementation("androidx.hilt:hilt-navigation-compose:1.2.0")
 
-    // Networking (single lightweight HTTP client for Grok STT multipart upload)
+    // Networking (single lightweight HTTP client for Groq STT multipart upload)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Room local persistence (transcript history)

@@ -97,9 +97,12 @@ class DefaultTranscriptionRepository @Inject constructor(
             ?: return@withContext Result.failure(
                 IllegalStateException("Add your Groq API key in Studio first.")
             )
-        val response = groqSttClient.transcribe(audioFile, apiKey, settings)
-            .getOrElse { return@withContext Result.failure(it) }
-        audioFile.delete()
+        val response = try {
+            groqSttClient.transcribe(audioFile, apiKey, settings)
+                .getOrElse { return@withContext Result.failure(it) }
+        } finally {
+            audioFile.delete()
+        }
 
         if (response.text.isBlank()) {
             return@withContext Result.failure(IllegalStateException("No command heard."))

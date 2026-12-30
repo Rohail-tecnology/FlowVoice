@@ -2,6 +2,7 @@ package com.flowvoice.app.data.remote
 
 import com.flowvoice.app.domain.model.ToneMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -9,12 +10,14 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Fast Groq LLM post-processor (`POST https://api.groq.com/openai/v1/chat/completions`)
- * using `openai/gpt-oss-20b` (1,000 tokens/sec).
+ * using `openai/gpt-oss-20b` (1,000 tokens/sec) with `reasoning_effort="low"` and
+ * `include_reasoning=false` for lowest latency and full output budget.
  *
  * Supports:
  * - Built-in tones (Clean, Casual, Work) + user-defined Custom Mode prompt
@@ -59,16 +62,22 @@ class GroqTextCleanupClient @Inject constructor(
         )
     }
 
-    private fun callChat(
+    private suspend fun callChat(
         apiKey: String,
         system: String,
         user: String,
         fallback: String
-    ): String = runCatching {
+    ): String {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) return fallback
+
         val payload = JSONObject().apply {
             put("model", MODEL_ID)
             put("temperature", 0.1)
             put("max_completion_tokens", MAX_COMPLETION_TOKENS)
+            // Keep GPT-OSS-20B fast and prevent hidden reasoning tokens from eating output budget.
+            put("reasoning_effort", "low")
+            put("include_reasoning", false)
             put(
                 "messages",
                 JSONArray().apply {
@@ -80,16 +89,28 @@ class GroqTextCleanupClient @Inject constructor(
 
         val request = Request.Builder()
             .url(CHAT_ENDPOINT)
-            .header("Authorization", "Bearer ${apiKey.trim()}")
+            .header("Authorization", "Bearer $trimmedKey")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return fallback
-            val body = response.body?.string() ?: return fallback
-            extractContent(body).ifBlank { fallback }
+        for (attempt in 0..MAX_RETRIES) {
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val transient = response.code == 502 || response.code == 503 || response.code == 504
+                        if (!transient || attempt >= MAX_RETRIES) return fallback
+                    } else {
+                        val body = response.body?.string() ?: return fallback
+                        return runCatching { extractContent(body) }.getOrDefault("").ifBlank { fallback }
+                    }
+                }
+            } catch (_: IOException) {
+                if (attempt >= MAX_RETRIES) return fallback
+            }
+            delay(RETRY_DELAY_MS)
         }
-    }.getOrDefault(fallback)
+        return fallback
+    }
 
     private fun extractContent(rawJson: String): String {
         val json = JSONObject(rawJson)
@@ -129,7 +150,9 @@ class GroqTextCleanupClient @Inject constructor(
     private companion object {
         const val CHAT_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
         const val MODEL_ID = "openai/gpt-oss-20b"
-        const val MAX_COMPLETION_TOKENS = 1024
+        const val MAX_COMPLETION_TOKENS = 2048
+        const val MAX_RETRIES = 1
+        const val RETRY_DELAY_MS = 300L
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

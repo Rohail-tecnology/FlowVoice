@@ -26,6 +26,7 @@ object AppModule {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(75, TimeUnit.SECONDS)
         // Intentionally no HTTP body/header logging interceptor to protect API keys and transcripts.
         .build()
 
