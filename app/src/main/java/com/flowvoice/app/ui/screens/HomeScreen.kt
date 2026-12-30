@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
@@ -63,19 +64,26 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.flowvoice.app.domain.model.BubbleMode
+import com.flowvoice.app.domain.model.Transcript
 import com.flowvoice.app.service.OverlayDictationService
 import com.flowvoice.app.ui.components.FlowVoiceLogoBadge
 import com.flowvoice.app.ui.components.SectionCard
 import com.flowvoice.app.ui.components.VoiceWaveform
 import com.flowvoice.app.ui.state.DictationUiState
 import com.flowvoice.app.ui.util.PermissionHelper
+import java.util.Calendar
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun HomeScreen(
     uiState: DictationUiState,
+    amplitude: Float,
     onToggleRecording: () -> Unit,
+    onCancelRecording: () -> Unit,
+    onRetryPending: () -> Unit,
+    onDiscardPending: () -> Unit,
     onDismissError: () -> Unit,
     onOpenSettings: () -> Unit,
     onBubbleModeChange: (BubbleMode) -> Unit,
@@ -146,11 +154,7 @@ fun HomeScreen(
         }
     }
 
-    val totalWords = remember(uiState.history) { uiState.history.sumOf { it.wordCount } }
-    // Estimate vs 40 WPM thumb typing, minus ~150 WPM speaking pace.
-    val minutesSaved = remember(totalWords) {
-        if (totalWords == 0) 0 else max(1, ((totalWords / 40.0) - (totalWords / 150.0)).toInt())
-    }
+    val stats = remember(uiState.history) { computeStats(uiState.history) }
     val allCoreReady = uiState.hasApiKey && hasMicPermission && hasOverlayPermission && isAccessibilityOn
 
     Column(
@@ -195,13 +199,13 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "Powered by Groq Whisper Turbo & GPT OSS 20B.",
+                text = "${uiState.settings.sttModel.label} · ${uiState.settings.toneMode.label} tone${if (uiState.settings.smartPerAppTone) " · Auto per-app" else ""}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
-        // Error banner
+        // Error + 1-tap Retry banner (never loses a dropped recording!)
         AnimatedVisibility(visible = uiState.errorMessage != null) {
             uiState.errorMessage?.let { errorText ->
                 Surface(
@@ -209,39 +213,59 @@ fun HomeScreen(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 6.dp, end = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = errorText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = onDismissError) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "Dismiss error",
-                                tint = MaterialTheme.colorScheme.onErrorContainer
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = errorText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
                             )
+                            IconButton(onClick = onDismissError) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss error",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                        if (uiState.hasPendingRetry) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = onRetryPending) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Spacer(modifier = Modifier.size(4.dp))
+                                    Text("Retry audio", color = MaterialTheme.colorScheme.onErrorContainer)
+                                }
+                                TextButton(onClick = onDiscardPending) {
+                                    Text("Discard", color = MaterialTheme.colorScheme.onErrorContainer)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Stats bento row
+        // 4-metric editorial stats strip (mirrors Wispr Flow & Willow dashboards)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            StatTile(value = totalWords.toString(), label = "Words", modifier = Modifier.weight(1f))
-            StatTile(value = "${minutesSaved}m", label = "Saved", modifier = Modifier.weight(1f))
-            StatTile(value = uiState.history.size.toString(), label = "Notes", modifier = Modifier.weight(1f))
+            StatTile(value = stats.words.toString(), label = "Words", modifier = Modifier.weight(1f))
+            StatTile(value = "${stats.minutesSaved}m", label = "Saved", modifier = Modifier.weight(1f))
+            StatTile(value = if (stats.avgWpm > 0) "${stats.avgWpm}" else "—", label = "WPM", modifier = Modifier.weight(1f))
+            StatTile(value = "${stats.streakDays}d", label = "Streak", modifier = Modifier.weight(1f))
         }
 
-        // Tactile Voice Studio card
+        // Tactile Voice Studio card with REAL mic RMS waveform + Cancel button
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.extraLarge,
@@ -264,7 +288,7 @@ fun HomeScreen(
                     else -> uiState.settings.languageCode.uppercase(Locale.US)
                 }
                 Text(
-                    text = "${uiState.settings.toneMode.label} tone · $activeLang",
+                    text = "${uiState.settings.toneMode.label} · $activeLang",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -272,13 +296,14 @@ fun HomeScreen(
                 VoiceWaveform(
                     isActive = uiState.isRecording,
                     isProcessing = uiState.isTranscribing,
-                    modifier = Modifier.height(42.dp)
+                    amplitude = amplitude,
+                    modifier = Modifier.height(44.dp)
                 )
 
                 val statusLabel = when {
                     uiState.isTranscribing -> "Polishing your words…"
                     uiState.isRecording -> formatTimer(uiState.recordingSeconds)
-                    else -> "Tap to try voice dictation here"
+                    else -> "Tap to dictate right here"
                 }
                 Text(
                     text = statusLabel,
@@ -286,38 +311,55 @@ fun HomeScreen(
                     color = if (uiState.isRecording) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Surface(
-                    onClick = handleRecordClick,
-                    shape = CircleShape,
-                    color = if (uiState.isRecording) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                    contentColor = if (uiState.isRecording) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(68.dp),
-                    enabled = !uiState.isTranscribing
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        when {
-                            uiState.isTranscribing -> CircularProgressIndicator(
-                                modifier = Modifier.size(26.dp),
-                                strokeWidth = 2.5.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
+                    if (uiState.isRecording) {
+                        OutlinedButton(onClick = onCancelRecording) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
                             )
-                            uiState.isRecording -> Icon(
-                                imageVector = Icons.Outlined.Stop,
-                                contentDescription = "Stop recording",
-                                modifier = Modifier.size(30.dp)
-                            )
-                            else -> Icon(
-                                imageVector = Icons.Outlined.Mic,
-                                contentDescription = "Start dictation",
-                                modifier = Modifier.size(30.dp)
-                            )
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Text("Cancel")
+                        }
+                    }
+
+                    Surface(
+                        onClick = handleRecordClick,
+                        shape = CircleShape,
+                        color = if (uiState.isRecording) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                        contentColor = if (uiState.isRecording) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(68.dp),
+                        enabled = !uiState.isTranscribing
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            when {
+                                uiState.isTranscribing -> CircularProgressIndicator(
+                                    modifier = Modifier.size(26.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                uiState.isRecording -> Icon(
+                                    imageVector = Icons.Outlined.Stop,
+                                    contentDescription = "Stop recording",
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Outlined.Mic,
+                                    contentDescription = "Start dictation",
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Latest polished transcript
+        // Latest polished note
         uiState.latestTranscript?.let { transcript ->
             SectionCard(title = "Latest note") {
                 Text(
@@ -342,12 +384,12 @@ fun HomeScreen(
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, transcript.text)
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share transcript"))
+                                context.startActivity(Intent.createChooser(sendIntent, "Share note"))
                             }
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Share,
-                                contentDescription = "Share latest transcript",
+                                contentDescription = "Share latest note",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -359,7 +401,7 @@ fun HomeScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = "Copy latest transcript",
+                                contentDescription = "Copy latest note",
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -414,13 +456,12 @@ fun HomeScreen(
                 }
             }
             Text(
-                text = "Tip: Add the FlowVoice tile to Android Quick Settings to summon or hide it in 1 tap.",
+                text = "Tap bubble to dictate · Long-press inside any text box for Command Mode (e.g. \"make it shorter\" or \"translate to Hindi\").",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
-        // Setup checklist — visible until all permissions are granted
         if (!allCoreReady) {
             SectionCard(title = "Finish setup") {
                 ChecklistRow(
@@ -449,7 +490,7 @@ fun HomeScreen(
                 )
                 ChecklistRow(
                     icon = if (isAccessibilityOn) Icons.Outlined.CheckCircle else Icons.Outlined.AccessibilityNew,
-                    title = "Smart focus & auto-paste",
+                    title = "Smart focus, app tone & auto-paste",
                     subtitle = if (isAccessibilityOn) "Enabled" else "Auto-hides bubble & types at cursor",
                     completed = isAccessibilityOn,
                     actionLabel = if (!isAccessibilityOn) "Enable" else null,
@@ -458,6 +499,44 @@ fun HomeScreen(
             }
         }
     }
+}
+
+private data class FlowStats(
+    val words: Int,
+    val minutesSaved: Int,
+    val avgWpm: Int,
+    val streakDays: Int
+)
+
+private fun computeStats(history: List<Transcript>): FlowStats {
+    if (history.isEmpty()) return FlowStats(0, 0, 0, 0)
+    val totalWords = history.sumOf { it.wordCount }
+    val minutesSaved = max(1, ((totalWords / 40.0) - (totalWords / 150.0)).toInt())
+
+    val timed = history.filter { (it.durationSeconds ?: 0.0) >= 1.5 }
+    val timedWords = timed.sumOf { it.wordCount }
+    val timedSeconds = timed.sumOf { it.durationSeconds ?: 0.0 }
+    val avgWpm = if (timedSeconds > 0.0) ((timedWords / timedSeconds) * 60.0).roundToInt() else 0
+
+    // Compute consecutive day streak ending today (or yesterday if no dictation yet today).
+    val dayKeys = history.map { millisToDayKey(it.createdAtMillis) }.toSortedSet(compareByDescending { it })
+    val today = millisToDayKey(System.currentTimeMillis())
+    val cal = Calendar.getInstance()
+    if (!dayKeys.contains(today)) {
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+    }
+    var streak = 0
+    while (dayKeys.contains(millisToDayKey(cal.timeInMillis))) {
+        streak++
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+    }
+
+    return FlowStats(totalWords, minutesSaved, avgWpm, streak)
+}
+
+private fun millisToDayKey(millis: Long): Int {
+    val c = Calendar.getInstance().apply { timeInMillis = millis }
+    return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR)
 }
 
 @Composable
@@ -497,17 +576,18 @@ private fun StatTile(value: String, label: String, modifier: Modifier = Modifier
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -564,8 +644,5 @@ private fun ChecklistRow(
     }
 }
 
-private fun formatTimer(totalSeconds: Int): String {
-    val m = totalSeconds / 60
-    val s = totalSeconds % 60
-    return String.format(Locale.US, "%d:%02d", m, s)
-}
+private fun formatTimer(totalSeconds: Int): String =
+    String.format(Locale.US, "%d:%02d", totalSeconds / 60, totalSeconds % 60)

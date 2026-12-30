@@ -21,14 +21,31 @@ data class SttResponse(
 )
 
 /**
- * Minimal client for Groq Speech-to-Text (`POST https://api.groq.com/openai/v1/audio/transcriptions`).
- * Uses `whisper-large-v3-turbo` with `verbose_json` so text, detected language, and duration
- * come back in one fast response. API key is sent strictly via Authorization header over HTTPS.
+ * Client for Groq Speech-to-Text (`POST https://api.groq.com/openai/v1/audio/transcriptions`)
+ * supporting `whisper-large-v3-turbo` (Fast) and `whisper-large-v3` (Accurate), plus a
+ * zero-cost API key verification check (`GET /openai/v1/models`).
  */
 @Singleton
 class GroqSttClient @Inject constructor(
     private val httpClient: OkHttpClient
 ) {
+    suspend fun verifyApiKey(apiKey: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmedKey = apiKey.trim()
+            require(trimmedKey.isNotEmpty()) { "Enter your Groq API key first." }
+            val request = Request.Builder()
+                .url(MODELS_ENDPOINT)
+                .header("Authorization", "Bearer $trimmedKey")
+                .get()
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException(friendlyHttpError(response.code))
+                }
+            }
+        }
+    }
+
     suspend fun transcribe(
         audioFile: File,
         apiKey: String,
@@ -36,12 +53,12 @@ class GroqSttClient @Inject constructor(
     ): Result<SttResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmedKey = apiKey.trim()
-            require(trimmedKey.isNotEmpty()) { "Add your Groq API key in Settings first." }
+            require(trimmedKey.isNotEmpty()) { "Add your Groq API key in Studio first." }
             require(audioFile.exists() && audioFile.length() > 0L) { "Audio file is missing." }
 
             val bodyBuilder = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
-                .addFormDataPart("model", MODEL_ID)
+                .addFormDataPart("model", settings.sttModel.modelId)
                 .addFormDataPart("response_format", "verbose_json")
                 .addFormDataPart("temperature", "0")
 
@@ -94,16 +111,16 @@ class GroqSttClient @Inject constructor(
     }
 
     private fun friendlyHttpError(code: Int): String = when (code) {
-        401, 403 -> "Invalid or unauthorized Groq API key. Check it in Settings."
+        401, 403 -> "Invalid or unauthorized Groq API key. Check it in Studio."
         413 -> "Audio clip is too large (max 25 MB on free tier). Try a shorter recording."
-        429 -> "Groq rate limit reached. Please wait a moment and try again."
-        in 500..599 -> "Groq STT service is temporarily unavailable. Try again soon."
-        else -> "Transcription failed (HTTP $code). Please try again."
+        429 -> "Groq rate limit reached. Please wait a moment and retry."
+        in 500..599 -> "Groq service is temporarily unavailable. Tap Retry in a moment."
+        else -> "Request failed (HTTP $code). Please try again."
     }
 
     private companion object {
         const val STT_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
-        const val MODEL_ID = "whisper-large-v3-turbo"
+        const val MODELS_ENDPOINT = "https://api.groq.com/openai/v1/models"
         val WAV_MEDIA_TYPE = "audio/wav".toMediaType()
     }
 }

@@ -2,6 +2,7 @@ package com.flowvoice.app.ui.components
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -38,14 +39,10 @@ fun FlowVoiceLogoBadge(
     modifier: Modifier = Modifier,
     size: Dp = 40.dp
 ) {
-    val bgColor = Color(0xFF1E4D3B)
-    val waveColor = Color(0xFFFAF6F0)
-    val dotColor = Color(0xFFE06D53)
-
     Box(
         modifier = modifier
             .size(size)
-            .background(color = bgColor, shape = RoundedCornerShape(size * 0.28f)),
+            .background(color = Color(0xFF1E4D3B), shape = RoundedCornerShape(size * 0.28f)),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.size(size * 0.7f)) {
@@ -60,15 +57,11 @@ fun FlowVoiceLogoBadge(
             }
             drawPath(
                 path = path,
-                color = waveColor,
-                style = Stroke(
-                    width = w * 0.11f,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
-                )
+                color = Color(0xFFFAF6F0),
+                style = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawCircle(
-                color = dotColor,
+                color = Color(0xFFE06D53),
                 radius = w * 0.075f,
                 center = Offset(w * 0.94f, h * 0.52f)
             )
@@ -77,13 +70,13 @@ fun FlowVoiceLogoBadge(
 }
 
 /**
- * Calm animated audio bars for the Voice Studio card — breathes gently when idle,
- * pulses energetically in terracotta when actively recording.
+ * Audio-reactive waveform driven by real smoothed RMS microphone loudness ([amplitude] 0f..1f).
  */
 @Composable
 fun VoiceWaveform(
     isActive: Boolean,
     isProcessing: Boolean,
+    amplitude: Float = 0f,
     modifier: Modifier = Modifier,
     barColor: Color = if (isActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
 ) {
@@ -92,30 +85,35 @@ fun VoiceWaveform(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isActive) 900 else 2200, easing = LinearEasing),
+            animation = tween(durationMillis = if (isActive) 850 else 1900, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "wave_phase"
     )
 
-    val barCount = 9
+    val weights = listOf(0.45f, 0.68f, 0.86f, 0.96f, 1.0f, 0.96f, 0.86f, 0.68f, 0.45f)
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        for (i in 0 until barCount) {
-            val wave = ((sin(phase + i * 0.7f) + 1f) / 2f)
-            val heightDp = when {
-                isActive -> (10f + wave * 28f).dp
-                isProcessing -> (10f + wave * 14f).dp
-                else -> (6f + (if (i == 4) 10f else if (i in 3..5) 7f else 3f)).dp
+        weights.forEachIndexed { i, weight ->
+            val ripple = ((sin(phase + i * 0.85f) + 1f) / 2f)
+            val targetHeight = when {
+                isActive -> (8f + (0.15f + amplitude * 0.85f) * 32f * weight * (0.55f + ripple * 0.45f)).dp
+                isProcessing -> (10f + ripple * 16f * weight).dp
+                else -> (6f + weight * 10f).dp
             }
+            val animatedHeight by animateDpAsState(
+                targetValue = targetHeight,
+                animationSpec = tween(durationMillis = 80),
+                label = "bar_h_$i"
+            )
             Box(
                 modifier = Modifier
-                    .size(width = 4.dp, height = heightDp)
+                    .size(width = 4.dp, height = animatedHeight)
                     .background(
-                        color = barColor.copy(alpha = if (isActive) 0.95f else 0.35f + (if (i in 3..5) 0.25f else 0f)),
+                        color = barColor.copy(alpha = if (isActive) 0.95f else 0.35f + weight * 0.25f),
                         shape = RoundedCornerShape(999.dp)
                     )
             )

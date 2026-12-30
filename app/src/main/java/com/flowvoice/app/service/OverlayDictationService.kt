@@ -27,6 +27,7 @@ import com.flowvoice.app.MainActivity
 import com.flowvoice.app.R
 import com.flowvoice.app.data.audio.VoiceRecorder
 import com.flowvoice.app.data.local.SecureKeyStore
+import com.flowvoice.app.domain.model.AppToneResolver
 import com.flowvoice.app.domain.model.BubbleMode
 import com.flowvoice.app.domain.repository.TranscriptionRepository
 import com.flowvoice.app.ui.util.PermissionHelper
@@ -47,10 +48,11 @@ import javax.inject.Inject
 import kotlin.math.abs
 
 /**
- * Refined Wispr Flow-style floating voice orb:
- * - In Smart mode (with Accessibility active), it smoothly fades in ONLY when a non-password
- *   text field is focused and disappears when you leave it.
- * - Rests as a sleek 48dp forest-green waveform orb and expands into a crisp pill while listening.
+ * Refined Wispr Flow-style floating voice orb with:
+ * - Smart auto-show ONLY when a non-password text field is focused
+ * - Real-time per-app tone adaptation (e.g. WhatsApp → Casual, Gmail → Work)
+ * - Long-press Command Mode (rewrite existing field text by speaking an instruction!)
+ * - Crisp haptic cues + reactive pulsing dot scaled by actual mic volume
  */
 @AndroidEntryPoint
 class OverlayDictationService : Service() {
@@ -67,10 +69,13 @@ class OverlayDictationService : Service() {
     private var pulseDot: View? = null
     private var statusText: TextView? = null
     private var timerJob: Job? = null
+    private var ampJob: Job? = null
     private var resetJob: Job? = null
     private var hideDebounceJob: Job? = null
 
     private var pillState = PillState.IDLE
+    private var isCommandRecording = false
+    private var commandExistingText: String? = null
     private var isShowingFeedback = false
     private var focusAllowed = true
 
@@ -105,6 +110,7 @@ class OverlayDictationService : Service() {
 
     override fun onDestroy() {
         timerJob?.cancel()
+        ampJob?.cancel()
         resetJob?.cancel()
         hideDebounceJob?.cancel()
         voiceRecorder.cancel()
@@ -120,22 +126,21 @@ class OverlayDictationService : Service() {
             combine(
                 FlowVoiceAccessibilityService.isConnected,
                 FlowVoiceAccessibilityService.isTextInputFocused
-            ) { connected, focused ->
-                connected to focused
-            }.collect { (connected, focused) ->
-                val smartMode = secureKeyStore.loadSettings().bubbleMode == BubbleMode.SMART_AUTO
-                focusAllowed = !smartMode || !connected || focused
-                if (focusAllowed) {
-                    hideDebounceJob?.cancel()
-                    applyVisibility()
-                } else {
-                    hideDebounceJob?.cancel()
-                    hideDebounceJob = scope.launch {
-                        delay(HIDE_DEBOUNCE_MS)
+            ) { connected, focused -> connected to focused }
+                .collect { (connected, focused) ->
+                    val smartMode = secureKeyStore.loadSettings().bubbleMode == BubbleMode.SMART_AUTO
+                    focusAllowed = !smartMode || !connected || focused
+                    if (focusAllowed) {
+                        hideDebounceJob?.cancel()
                         applyVisibility()
+                    } else {
+                        hideDebounceJob?.cancel()
+                        hideDebounceJob = scope.launch {
+                            delay(HIDE_DEBOUNCE_MS)
+                            applyVisibility()
+                        }
                     }
                 }
-            }
         }
     }
 
@@ -203,7 +208,7 @@ class OverlayDictationService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_flow_wave)
             .setContentTitle("FlowVoice active")
-            .setContentText("Smart bubble appears when you tap a text field.")
+            .setContentText("Tap to dictate · Long-press bubble for Command Mode.")
             .setContentIntent(openIntent)
             .setOngoing(true)
             .addAction(0, "Turn off", stopIntent)
@@ -240,7 +245,7 @@ class OverlayDictationService : Service() {
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = bg
             elevation = dp(8).toFloat()
-            contentDescription = "FlowVoice dictation bubble"
+            contentDescription = "FlowVoice dictation bubble. Tap to speak, long-press to rewrite text."
         }
 
         val dot = View(this).apply {
@@ -273,19 +278,21 @@ class OverlayDictationService : Service() {
         container.addView(dot)
         container.addView(icon)
         container.addView(label)
-        attachDragAndTapListener(container, windowParams)
+        attachDragTapAndLongPress(container, windowParams)
 
         windowManager.addView(container, windowParams)
         pillContainer = container
     }
 
-    private fun attachDragAndTapListener(view: View, params: WindowManager.LayoutParams) {
+    private fun attachDragTapAndLongPress(view: View, params: WindowManager.LayoutParams) {
         val touchSlopPx = dp(8)
         var startX = 0
         var startY = 0
         var touchStartX = 0f
         var touchStartY = 0f
         var moved = false
+        var longPressed = false
+        var longPressJob: Job? = null
 
         view.setOnTouchListener { _, event ->
             when (event.action) {
@@ -295,22 +302,35 @@ class OverlayDictationService : Service() {
                     touchStartX = event.rawX
                     touchStartY = event.rawY
                     moved = false
+                    longPressed = false
+                    if (pillState == PillState.IDLE) {
+                        longPressJob?.cancel()
+                        longPressJob = scope.launch {
+                            delay(550L)
+                            if (!moved && pillState == PillState.IDLE) {
+                                longPressed = true
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                startDictation(commandMode = true)
+                            }
+                        }
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    // Since gravity is END, moving finger left increases x margin from right edge.
                     val dx = (touchStartX - event.rawX).toInt()
                     val dy = (event.rawY - touchStartY).toInt()
                     if (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx) {
                         moved = true
+                        longPressJob?.cancel()
                         params.x = (startX + dx).coerceAtLeast(0)
                         params.y = startY + dy
                         runCatching { windowManager.updateViewLayout(view, params) }
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    longPressJob?.cancel()
+                    if (!moved && !longPressed && event.action == MotionEvent.ACTION_UP) {
                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         view.performClick()
                         handleTap()
@@ -326,75 +346,122 @@ class OverlayDictationService : Service() {
         resetJob?.cancel()
         isShowingFeedback = false
         when (pillState) {
-            PillState.IDLE -> startDictation()
+            PillState.IDLE -> {
+                val defaultCommand = secureKeyStore.loadSettings().commandModeEnabled
+                startDictation(commandMode = defaultCommand)
+            }
             PillState.RECORDING -> stopAndInsert()
             PillState.TRANSCRIBING -> Unit
         }
     }
 
-    private fun startDictation() {
+    private fun startDictation(commandMode: Boolean) {
         if (!secureKeyStore.hasApiKey()) {
             showExpandedFeedback("Add API key", COLOR_CORAL)
             return
         }
+        val existing = if (commandMode) FlowVoiceAccessibilityService.readFocusedText() else null
+        isCommandRecording = commandMode && !existing.isNullOrBlank()
+        commandExistingText = existing
+
         voiceRecorder.start()
             .onSuccess {
                 pillState = PillState.RECORDING
-                showRecordingPill(0)
-                startTimer()
+                val activePkg = FlowVoiceAccessibilityService.activePackageName.value
+                val settings = secureKeyStore.loadSettings()
+                val tone = AppToneResolver.resolveTone(activePkg, settings.toneMode, settings.smartPerAppTone)
+                val tag = if (isCommandRecording) "Cmd" else tone.label
+                showExpandedPill("$tag · 0:00", if (isCommandRecording) COLOR_AMBER else COLOR_CORAL, COLOR_CHARCOAL)
+                startTimerAndAmplitude(tag)
             }
             .onFailure {
+                isCommandRecording = false
+                commandExistingText = null
                 showExpandedFeedback("Mic busy", COLOR_CORAL)
             }
     }
 
     private fun stopAndInsert() {
         timerJob?.cancel()
+        ampJob?.cancel()
+        pulseDot?.scaleX = 1f
+        pulseDot?.scaleY = 1f
+
         val audioFile = voiceRecorder.stop()
             .getOrElse {
                 pillState = PillState.IDLE
+                isCommandRecording = false
+                commandExistingText = null
                 showExpandedFeedback("Too short", COLOR_CORAL)
                 return
             }
 
         pillState = PillState.TRANSCRIBING
-        showExpandedPill("Polishing…", COLOR_AMBER, COLOR_CHARCOAL)
+        val runningCommand = isCommandRecording
+        val targetText = commandExistingText
+        isCommandRecording = false
+        commandExistingText = null
+
+        showExpandedPill(if (runningCommand) "Editing…" else "Polishing…", COLOR_AMBER, COLOR_CHARCOAL)
 
         val settings = secureKeyStore.loadSettings()
+        val activePkg = FlowVoiceAccessibilityService.activePackageName.value
         scope.launch {
-            repository.transcribeAndSave(audioFile, settings)
-                .onSuccess { transcript ->
-                    val inserted = FlowVoiceAccessibilityService.insertOrCopy(
-                        this@OverlayDictationService,
-                        transcript.text
-                    )
-                    pillState = PillState.IDLE
-                    showExpandedFeedback(
-                        if (inserted) "Inserted" else "Copied",
-                        COLOR_SAGE
-                    )
-                }
-                .onFailure {
-                    pillState = PillState.IDLE
-                    showExpandedFeedback("Try again", COLOR_CORAL)
-                }
+            if (runningCommand && !targetText.isNullOrBlank()) {
+                repository.executeVoiceCommand(audioFile, targetText, settings)
+                    .onSuccess { edited ->
+                        val replaced = FlowVoiceAccessibilityService.insertOrCopy(
+                            this@OverlayDictationService,
+                            edited,
+                            replaceAll = true
+                        )
+                        pillState = PillState.IDLE
+                        showExpandedFeedback(if (replaced) "Updated" else "Copied", COLOR_SAGE)
+                    }
+                    .onFailure {
+                        audioFile.delete()
+                        pillState = PillState.IDLE
+                        showExpandedFeedback("Try again", COLOR_CORAL)
+                    }
+            } else {
+                repository.transcribeAndSave(audioFile, settings, activePackage = activePkg)
+                    .onSuccess { transcript ->
+                        val inserted = FlowVoiceAccessibilityService.insertOrCopy(
+                            this@OverlayDictationService,
+                            transcript.text,
+                            replaceAll = false
+                        )
+                        pillState = PillState.IDLE
+                        showExpandedFeedback(if (inserted) "Inserted" else "Copied", COLOR_SAGE)
+                    }
+                    .onFailure {
+                        pillState = PillState.IDLE
+                        showExpandedFeedback("Try again", COLOR_CORAL)
+                    }
+            }
         }
     }
 
-    private fun startTimer() {
+    private fun startTimerAndAmplitude(prefix: String) {
         timerJob?.cancel()
         timerJob = scope.launch {
             var seconds = 0
             while (pillState == PillState.RECORDING) {
                 delay(1_000L)
                 seconds++
-                statusText?.text = formatTimer(seconds)
+                statusText?.text = "$prefix · ${formatTimer(seconds)}"
             }
         }
-    }
-
-    private fun showRecordingPill(seconds: Int) {
-        showExpandedPill(formatTimer(seconds), COLOR_CORAL, COLOR_CHARCOAL)
+        ampJob?.cancel()
+        ampJob = scope.launch {
+            voiceRecorder.amplitude.collect { level ->
+                if (pillState == PillState.RECORDING) {
+                    val scale = 0.85f + level * 0.75f
+                    pulseDot?.scaleX = scale
+                    pulseDot?.scaleY = scale
+                }
+            }
+        }
     }
 
     private fun showExpandedPill(text: String, dotColor: Int, bgColor: Int) {
@@ -424,16 +491,15 @@ class OverlayDictationService : Service() {
     private fun collapseToOrb() {
         pillBg?.setColor(COLOR_FOREST)
         pillBg?.setStroke(dp(1), COLOR_BORDER_IDLE)
+        pulseDot?.scaleX = 1f
+        pulseDot?.scaleY = 1f
         pulseDot?.visibility = View.GONE
         statusText?.visibility = View.GONE
         waveIcon?.visibility = View.VISIBLE
     }
 
-    private fun formatTimer(totalSeconds: Int): String {
-        val m = totalSeconds / 60
-        val s = totalSeconds % 60
-        return String.format(Locale.US, "%d:%02d", m, s)
-    }
+    private fun formatTimer(totalSeconds: Int): String =
+        String.format(Locale.US, "%d:%02d", totalSeconds / 60, totalSeconds % 60)
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(

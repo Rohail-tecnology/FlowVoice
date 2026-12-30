@@ -1,5 +1,6 @@
 package com.flowvoice.app.ui.navigation
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Book
@@ -60,6 +61,7 @@ fun FlowVoiceRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val amplitude by viewModel.amplitude.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -81,7 +83,7 @@ fun FlowVoiceRoot(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            androidx.compose.foundation.layout.Column {
+            Column {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -120,7 +122,11 @@ fun FlowVoiceRoot(
             composable(Destination.Home.route) {
                 HomeScreen(
                     uiState = uiState,
+                    amplitude = amplitude,
                     onToggleRecording = viewModel::toggleRecording,
+                    onCancelRecording = viewModel::cancelRecording,
+                    onRetryPending = viewModel::retryPendingTranscription,
+                    onDiscardPending = viewModel::discardPendingRetry,
                     onDismissError = viewModel::dismissError,
                     onOpenSettings = { navigateTo(Destination.Settings) },
                     onBubbleModeChange = { mode ->
@@ -135,13 +141,19 @@ fun FlowVoiceRoot(
                     transcripts = uiState.history,
                     onDelete = viewModel::deleteTranscript,
                     onClearAll = viewModel::clearHistory,
+                    onEditSave = { id, text, label ->
+                        viewModel.updateTranscriptText(id, text, label)
+                        showMessage("Note updated.")
+                    },
+                    onRepolish = { transcript, mode ->
+                        viewModel.repolishTranscript(transcript, mode, showMessage)
+                    },
                     onShowMessage = showMessage
                 )
             }
             composable(Destination.Settings.route) {
                 SettingsScreen(
-                    hasApiKey = uiState.hasApiKey,
-                    settings = uiState.settings,
+                    uiState = uiState,
                     onSaveApiKey = { key ->
                         viewModel.saveApiKey(key)
                         showMessage("API key encrypted and saved.")
@@ -150,18 +162,30 @@ fun FlowVoiceRoot(
                         viewModel.clearApiKey()
                         showMessage("API key removed.")
                     },
+                    onTestApiKey = viewModel::testApiKey,
                     onLanguageChange = viewModel::updateLanguage,
                     onRemoveFillersChange = viewModel::updateRemoveFillers,
                     onToneModeChange = viewModel::updateToneMode,
+                    onCustomPromptSave = { prompt ->
+                        viewModel.updateCustomPrompt(prompt)
+                        showMessage("Custom prompt saved.")
+                    },
                     onDictionarySave = { terms ->
                         viewModel.updatePersonalDictionary(terms)
                         showMessage("Dictionary updated.")
+                    },
+                    onSnippetsSave = { rules ->
+                        viewModel.updateSnippets(rules)
+                        showMessage("Snippets saved.")
                     },
                     onThemeModeChange = viewModel::updateThemeMode,
                     onBubbleModeChange = { mode ->
                         viewModel.updateBubbleMode(mode)
                         OverlayDictationService.refreshMode(context)
-                    }
+                    },
+                    onSttModelChange = viewModel::updateSttModel,
+                    onSmartPerAppChange = viewModel::updateSmartPerAppTone,
+                    onCommandModeChange = viewModel::updateCommandMode
                 )
             }
         }

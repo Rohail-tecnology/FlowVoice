@@ -13,6 +13,9 @@ interface TranscriptDao {
     @Insert
     suspend fun insert(entity: TranscriptEntity): Long
 
+    @Query("UPDATE transcripts SET text = :text, toneLabel = :toneLabel WHERE id = :id")
+    suspend fun updateText(id: Long, text: String, toneLabel: String)
+
     @Query("DELETE FROM transcripts WHERE id = :id")
     suspend fun deleteById(id: Long)
 

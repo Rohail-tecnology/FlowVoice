@@ -6,7 +6,9 @@ import com.flowvoice.app.data.local.TranscriptEntity
 import com.flowvoice.app.data.local.toDomain
 import com.flowvoice.app.data.remote.GroqSttClient
 import com.flowvoice.app.data.remote.GroqTextCleanupClient
+import com.flowvoice.app.domain.model.AppToneResolver
 import com.flowvoice.app.domain.model.DictationSettings
+import com.flowvoice.app.domain.model.ToneMode
 import com.flowvoice.app.domain.model.Transcript
 import com.flowvoice.app.domain.repository.TranscriptionRepository
 import kotlinx.coroutines.Dispatchers
@@ -30,45 +32,118 @@ class DefaultTranscriptionRepository @Inject constructor(
 
     override suspend fun transcribeAndSave(
         audioFile: File,
-        settings: DictationSettings
+        settings: DictationSettings,
+        activePackage: String?
     ): Result<Transcript> = withContext(Dispatchers.IO) {
-        try {
-            val apiKey = secureKeyStore.getApiKey()
-                ?: return@withContext Result.failure(
-                    IllegalStateException("Add your Groq API key in Settings first.")
-                )
+        val apiKey = secureKeyStore.getApiKey()
+            ?: return@withContext Result.failure(
+                IllegalStateException("Add your Groq API key in Studio first.")
+            )
 
-            val response = groqSttClient.transcribe(audioFile, apiKey, settings)
-                .getOrElse { return@withContext Result.failure(it) }
-
-            if (response.text.isBlank()) {
-                return@withContext Result.failure(
-                    IllegalStateException("No speech detected. Try speaking a bit closer to the mic.")
-                )
+        val response = groqSttClient.transcribe(audioFile, apiKey, settings)
+            .getOrElse {
+                // Keep audioFile on failure so the user can tap Retry without losing their recording.
+                return@withContext Result.failure(it)
             }
 
-            val finalText = groqTextCleanupClient.polish(
-                rawTranscript = response.text,
-                apiKey = apiKey,
-                toneMode = settings.toneMode,
-                isHinglish = settings.isHinglish
-            )
+        // Upload succeeded — delete temp audio immediately for user privacy.
+        audioFile.delete()
 
-            val now = System.currentTimeMillis()
-            val entity = TranscriptEntity(
-                text = finalText,
-                language = if (settings.isHinglish) "hinglish" else response.language,
-                durationSeconds = response.durationSeconds,
-                createdAtMillis = now,
-                toneLabel = settings.toneMode.label
+        if (response.text.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("No speech detected. Try speaking a bit closer to the mic.")
             )
-            val id = transcriptDao.insert(entity)
-            Result.success(entity.copy(id = id).toDomain())
-        } finally {
-            // Delete temporary audio immediately after upload for user privacy.
-            audioFile.delete()
         }
+
+        val effectiveTone = AppToneResolver.resolveTone(
+            packageName = activePackage,
+            defaultTone = settings.toneMode,
+            smartPerAppEnabled = settings.smartPerAppTone
+        )
+
+        val polished = groqTextCleanupClient.polish(
+            rawTranscript = response.text,
+            apiKey = apiKey,
+            toneMode = effectiveTone,
+            isHinglish = settings.isHinglish,
+            customPrompt = settings.customPrompt
+        )
+
+        val finalText = settings.applySnippets(polished)
+        val appLabel = if (settings.smartPerAppTone) AppToneResolver.shortAppLabel(activePackage) else null
+        val savedToneLabel = if (appLabel != null && effectiveTone != settings.toneMode) {
+            "${effectiveTone.label} · $appLabel"
+        } else {
+            effectiveTone.label
+        }
+
+        val entity = TranscriptEntity(
+            text = finalText,
+            language = if (settings.isHinglish) "hinglish" else response.language,
+            durationSeconds = response.durationSeconds,
+            createdAtMillis = System.currentTimeMillis(),
+            toneLabel = savedToneLabel
+        )
+        val id = transcriptDao.insert(entity)
+        Result.success(entity.copy(id = id).toDomain())
     }
+
+    override suspend fun executeVoiceCommand(
+        audioFile: File,
+        existingText: String,
+        settings: DictationSettings
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = secureKeyStore.getApiKey()
+            ?: return@withContext Result.failure(
+                IllegalStateException("Add your Groq API key in Studio first.")
+            )
+        val response = groqSttClient.transcribe(audioFile, apiKey, settings)
+            .getOrElse { return@withContext Result.failure(it) }
+        audioFile.delete()
+
+        if (response.text.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("No command heard."))
+        }
+
+        val edited = groqTextCleanupClient.runCommand(existingText, response.text, apiKey)
+        val finalText = settings.applySnippets(edited)
+        transcriptDao.insert(
+            TranscriptEntity(
+                text = finalText,
+                language = response.language,
+                durationSeconds = response.durationSeconds,
+                createdAtMillis = System.currentTimeMillis(),
+                toneLabel = "Command"
+            )
+        )
+        Result.success(finalText)
+    }
+
+    override suspend fun repolishTranscript(
+        transcript: Transcript,
+        toneMode: ToneMode,
+        settings: DictationSettings
+    ): Result<Transcript> = withContext(Dispatchers.IO) {
+        val apiKey = secureKeyStore.getApiKey()
+            ?: return@withContext Result.failure(
+                IllegalStateException("Add your Groq API key in Studio first.")
+            )
+        val polished = groqTextCleanupClient.polish(
+            rawTranscript = transcript.text,
+            apiKey = apiKey,
+            toneMode = toneMode,
+            isHinglish = settings.isHinglish,
+            customPrompt = settings.customPrompt
+        )
+        val finalText = settings.applySnippets(polished)
+        transcriptDao.updateText(transcript.id, finalText, toneMode.label)
+        Result.success(transcript.copy(text = finalText, toneLabel = toneMode.label))
+    }
+
+    override suspend fun updateTranscriptText(id: Long, newText: String, toneLabel: String) =
+        withContext(Dispatchers.IO) {
+            transcriptDao.updateText(id, newText.trim(), toneLabel)
+        }
 
     override suspend fun deleteTranscript(id: Long) = withContext(Dispatchers.IO) {
         transcriptDao.deleteById(id)

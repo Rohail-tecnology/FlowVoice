@@ -13,11 +13,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Minimal-privilege AccessibilityService that powers:
- * 1) Smart bubble visibility: detects whether a non-password text box is currently focused.
- * 2) Cursor text insertion: inserts dictated text ONLY when FlowVoice calls [insertOrCopy].
- *
- * Privacy guarantee: never reads passwords, never logs keystrokes, never makes network calls.
+ * Minimal-privilege AccessibilityService powering:
+ * 1) Smart bubble visibility (shows only when a non-password text field is focused).
+ * 2) Per-app smart tone detection (active package name only — zero keystroke logging).
+ * 3) Cursor text insertion + optional Command Mode rewrite on explicit user tap.
  */
 class FlowVoiceAccessibilityService : AccessibilityService() {
 
@@ -25,14 +24,15 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         _isConnected.value = true
-        refreshFocusState()
+        refreshFocusState(null)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> refreshFocusState()
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
+                refreshFocusState(event.packageName?.toString())
             else -> Unit
         }
     }
@@ -55,33 +55,48 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         instance = null
         _isConnected.value = false
         _isTextInputFocused.value = false
+        _activePackageName.value = null
     }
 
-    private fun refreshFocusState() {
+    private fun refreshFocusState(eventPackage: String?) {
+        if (!eventPackage.isNullOrBlank()) {
+            _activePackageName.value = eventPackage
+        }
         val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
         _isTextInputFocused.value = node != null && node.isEditable && !node.isPassword
     }
 
-    private fun insertAtCursor(text: String): Boolean {
+    private fun readEditableText(): String? {
+        val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        if (!node.isEditable || node.isPassword || node.isShowingHintText) return null
+        return node.text?.toString()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun writeText(text: String, replaceAll: Boolean): Boolean {
         val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
         if (!node.isEditable || node.isPassword) return false
 
-        val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
-        val selStart = node.textSelectionStart.coerceIn(0, existing.length)
-        val selEnd = node.textSelectionEnd.coerceIn(selStart, existing.length)
-
-        val before = existing.substring(0, selStart)
-        val after = existing.substring(selEnd)
-        val needsLeadingSpace = before.isNotEmpty() && !before.last().isWhitespace()
-        val insertion = if (needsLeadingSpace) " $text" else text
-        val updated = before + insertion + after
+        val updated: String
+        val cursorPos: Int
+        if (replaceAll) {
+            updated = text
+            cursorPos = text.length
+        } else {
+            val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+            val selStart = node.textSelectionStart.coerceIn(0, existing.length)
+            val selEnd = node.textSelectionEnd.coerceIn(selStart, existing.length)
+            val before = existing.substring(0, selStart)
+            val after = existing.substring(selEnd)
+            val needsLeadingSpace = before.isNotEmpty() && !before.last().isWhitespace()
+            val insertion = if (needsLeadingSpace) " $text" else text
+            updated = before + insertion + after
+            cursorPos = before.length + insertion.length
+        }
 
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
         }
-        val setOk = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (setOk) {
-            val cursorPos = before.length + insertion.length
+        if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
             val selArgs = Bundle().apply {
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursorPos)
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursorPos)
@@ -90,7 +105,6 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
             return true
         }
 
-        // Fallback for custom input views that ignore ACTION_SET_TEXT (e.g. WebViews).
         copyToClipboard(this, text)
         return node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
     }
@@ -105,9 +119,14 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         private val _isTextInputFocused = MutableStateFlow(false)
         val isTextInputFocused: StateFlow<Boolean> = _isTextInputFocused.asStateFlow()
 
-        fun insertOrCopy(context: Context, text: String): Boolean {
+        private val _activePackageName = MutableStateFlow<String?>(null)
+        val activePackageName: StateFlow<String?> = _activePackageName.asStateFlow()
+
+        fun readFocusedText(): String? = instance?.readEditableText()
+
+        fun insertOrCopy(context: Context, text: String, replaceAll: Boolean = false): Boolean {
             val service = instance
-            if (service != null && service.insertAtCursor(text)) {
+            if (service != null && service.writeText(text, replaceAll)) {
                 return true
             }
             copyToClipboard(context, text)

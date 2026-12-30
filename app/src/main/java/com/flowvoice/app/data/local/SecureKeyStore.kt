@@ -5,7 +5,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.flowvoice.app.BuildConfig
+import com.flowvoice.app.domain.model.BubbleMode
 import com.flowvoice.app.domain.model.DictationSettings
+import com.flowvoice.app.domain.model.SttModel
+import com.flowvoice.app.domain.model.ThemeMode
+import com.flowvoice.app.domain.model.ToneMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -16,9 +20,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Stores the user's Groq API key encrypted with hardware-backed AES-256-GCM via Android Keystore,
- * alongside non-sensitive dictation preferences in private SharedPreferences.
- * In debug builds only, falls back to GROQ_API_KEY from local.properties if no key is saved yet.
+ * Hardware-backed Android Keystore AES-256-GCM storage for the user's Groq API key,
+ * plus preferences for tones, snippets, custom prompt, model selection, and smart bubble mode.
  */
 @Singleton
 class SecureKeyStore @Inject constructor(
@@ -37,11 +40,9 @@ class SecureKeyStore @Inject constructor(
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
         val encrypted = cipher.doFinal(cleaned.toByteArray(Charsets.UTF_8))
-        val ivEncoded = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-        val dataEncoded = Base64.encodeToString(encrypted, Base64.NO_WRAP)
         prefs.edit()
-            .putString(KEY_API_KEY_IV, ivEncoded)
-            .putString(KEY_API_KEY_DATA, dataEncoded)
+            .putString(KEY_API_KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString(KEY_API_KEY_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
             .apply()
     }
 
@@ -65,25 +66,21 @@ class SecureKeyStore @Inject constructor(
     }
 
     fun clearApiKey() {
-        prefs.edit()
-            .remove(KEY_API_KEY_IV)
-            .remove(KEY_API_KEY_DATA)
-            .apply()
+        prefs.edit().remove(KEY_API_KEY_IV).remove(KEY_API_KEY_DATA).apply()
     }
 
     fun loadSettings(): DictationSettings = DictationSettings(
         languageCode = prefs.getString(KEY_LANGUAGE, "").orEmpty(),
         removeFillers = prefs.getBoolean(KEY_REMOVE_FILLERS, true),
-        toneMode = com.flowvoice.app.domain.model.ToneMode.fromStorageKey(
-            prefs.getString(KEY_TONE_MODE, null)
-        ),
+        toneMode = ToneMode.fromStorageKey(prefs.getString(KEY_TONE_MODE, null)),
+        customPrompt = prefs.getString(KEY_CUSTOM_PROMPT, "").orEmpty(),
         personalDictionary = prefs.getString(KEY_DICTIONARY, "").orEmpty(),
-        themeMode = com.flowvoice.app.domain.model.ThemeMode.fromStorageKey(
-            prefs.getString(KEY_THEME_MODE, null)
-        ),
-        bubbleMode = com.flowvoice.app.domain.model.BubbleMode.fromStorageKey(
-            prefs.getString(KEY_BUBBLE_MODE, null)
-        )
+        snippetsText = prefs.getString(KEY_SNIPPETS, "").orEmpty(),
+        themeMode = ThemeMode.fromStorageKey(prefs.getString(KEY_THEME_MODE, null)),
+        bubbleMode = BubbleMode.fromStorageKey(prefs.getString(KEY_BUBBLE_MODE, null)),
+        sttModel = SttModel.fromId(prefs.getString(KEY_STT_MODEL, null)),
+        smartPerAppTone = prefs.getBoolean(KEY_SMART_PER_APP, true),
+        commandModeEnabled = prefs.getBoolean(KEY_COMMAND_MODE, false)
     )
 
     fun saveSettings(settings: DictationSettings) {
@@ -91,9 +88,14 @@ class SecureKeyStore @Inject constructor(
             .putString(KEY_LANGUAGE, settings.languageCode)
             .putBoolean(KEY_REMOVE_FILLERS, settings.removeFillers)
             .putString(KEY_TONE_MODE, settings.toneMode.storageKey)
+            .putString(KEY_CUSTOM_PROMPT, settings.customPrompt.trim())
             .putString(KEY_DICTIONARY, settings.personalDictionary.trim())
+            .putString(KEY_SNIPPETS, settings.snippetsText.trim())
             .putString(KEY_THEME_MODE, settings.themeMode.storageKey)
             .putString(KEY_BUBBLE_MODE, settings.bubbleMode.storageKey)
+            .putString(KEY_STT_MODEL, settings.sttModel.modelId)
+            .putBoolean(KEY_SMART_PER_APP, settings.smartPerAppTone)
+            .putBoolean(KEY_COMMAND_MODE, settings.commandModeEnabled)
             .apply()
     }
 
@@ -129,8 +131,13 @@ class SecureKeyStore @Inject constructor(
         const val KEY_LANGUAGE = "language_code"
         const val KEY_REMOVE_FILLERS = "remove_fillers"
         const val KEY_TONE_MODE = "tone_mode"
+        const val KEY_CUSTOM_PROMPT = "custom_prompt"
         const val KEY_DICTIONARY = "personal_dictionary"
+        const val KEY_SNIPPETS = "snippets_text"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_BUBBLE_MODE = "bubble_mode"
+        const val KEY_STT_MODEL = "stt_model"
+        const val KEY_SMART_PER_APP = "smart_per_app_tone"
+        const val KEY_COMMAND_MODE = "command_mode"
     }
 }

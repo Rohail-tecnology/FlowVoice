@@ -1,6 +1,7 @@
 package com.flowvoice.app.domain.model
 
 import java.util.Locale
+import java.util.regex.Pattern
 
 data class Transcript(
     val id: Long = 0,
@@ -20,15 +21,30 @@ data class Transcript(
     }.joinToString(" · ")
 }
 
+enum class SttModel(
+    val modelId: String,
+    val label: String,
+    val description: String
+) {
+    TURBO("whisper-large-v3-turbo", "Fast", "216× speed · \$0.04/hr"),
+    ACCURATE("whisper-large-v3", "Accurate", "10.3% WER · \$0.11/hr");
+
+    companion object {
+        fun fromId(id: String?): SttModel =
+            entries.firstOrNull { it.modelId == id } ?: TURBO
+    }
+}
+
 enum class ToneMode(
     val storageKey: String,
     val label: String,
     val description: String
 ) {
-    EXACT("exact", "Exact", "Raw Whisper output — fastest"),
+    EXACT("exact", "Exact", "Raw Whisper output — fastest response"),
     CLEAN("clean", "Clean", "Removes fillers, fixes self-corrections & punctuation"),
     CASUAL("casual", "Casual", "Natural, friendly tone for WhatsApp & chat"),
-    PROFESSIONAL("professional", "Work", "Polished clarity for emails & messages");
+    PROFESSIONAL("professional", "Work", "Polished clarity for emails & work"),
+    CUSTOM("custom", "Custom", "Runs your own AI formatting instruction");
 
     companion object {
         fun fromStorageKey(value: String?): ToneMode =
@@ -69,26 +85,77 @@ enum class BubbleMode(
     }
 }
 
+/**
+ * Pure-Kotlin per-app tone resolver (mirrors Wispr Flow's automatic context-aware style).
+ * Maps well-known messaging vs. email/work apps to Casual or Work tones when enabled.
+ */
+object AppToneResolver {
+    private val casualKeywords = listOf(
+        "whatsapp", "telegram", "instagram", "discord", "messenger",
+        "snapchat", "signal", "viber", "twitter", "threads", "messaging", "mms", "sms"
+    )
+    private val workKeywords = listOf(
+        "gmail", "outlook", "office", "linkedin", "docs", "notion",
+        "teams", "mail", "proton", "yahoo", "asana", "linear", "jira", "slack"
+    )
+
+    fun resolveTone(
+        packageName: String?,
+        defaultTone: ToneMode,
+        smartPerAppEnabled: Boolean
+    ): ToneMode {
+        if (!smartPerAppEnabled || packageName.isNullOrBlank()) return defaultTone
+        val pkg = packageName.lowercase(Locale.US)
+        return when {
+            casualKeywords.any { pkg.contains(it) } -> ToneMode.CASUAL
+            workKeywords.any { pkg.contains(it) } -> ToneMode.PROFESSIONAL
+            else -> defaultTone
+        }
+    }
+
+    fun shortAppLabel(packageName: String?): String? {
+        if (packageName.isNullOrBlank()) return null
+        val pkg = packageName.lowercase(Locale.US)
+        return when {
+            pkg.contains("whatsapp") -> "WhatsApp"
+            pkg.contains("gmail") -> "Gmail"
+            pkg.contains("telegram") -> "Telegram"
+            pkg.contains("instagram") -> "Instagram"
+            pkg.contains("slack") -> "Slack"
+            pkg.contains("outlook") -> "Outlook"
+            pkg.contains("linkedin") -> "LinkedIn"
+            pkg.contains("discord") -> "Discord"
+            pkg.contains("notion") -> "Notion"
+            pkg.contains("docs") -> "Docs"
+            pkg.contains("teams") -> "Teams"
+            pkg.contains("messaging") || pkg.contains("mms") || pkg.contains("sms") -> "Messages"
+            else -> null
+        }
+    }
+}
+
+data class SnippetRule(val trigger: String, val replacement: String)
+
 data class DictationSettings(
     val languageCode: String = "",
     val removeFillers: Boolean = true,
     val toneMode: ToneMode = ToneMode.CLEAN,
+    val customPrompt: String = "",
     val personalDictionary: String = "",
+    val snippetsText: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val bubbleMode: BubbleMode = BubbleMode.SMART_AUTO
+    val bubbleMode: BubbleMode = BubbleMode.SMART_AUTO,
+    val sttModel: SttModel = SttModel.TURBO,
+    val smartPerAppTone: Boolean = true,
+    val commandModeEnabled: Boolean = false
 ) {
     val isHinglish: Boolean get() = languageCode == "hinglish"
 
-    /** Actual ISO-639-1 language passed to Groq Whisper (null when auto or Hinglish). */
     fun whisperLanguageCode(): String? = when (languageCode.trim()) {
         "", "hinglish" -> null
         else -> languageCode.trim()
     }
 
-    /**
-     * Combines optional clean-style guidance, Hinglish Roman-script hint, and user dictionary
-     * terms into a concise Whisper `prompt` string (capped safely under Whisper's 224-token limit).
-     */
     fun buildWhisperPrompt(): String? {
         val parts = mutableListOf<String>()
         if (isHinglish) {
@@ -109,6 +176,39 @@ data class DictationSettings(
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .distinct()
+
+    /** Parses lines formatted as `trigger => replacement` or `trigger -> replacement`. */
+    fun snippetRules(): List<SnippetRule> = snippetsText
+        .lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .mapNotNull { line ->
+            val sep = when {
+                line.contains("=>") -> "=>"
+                line.contains("->") -> "->"
+                else -> return@mapNotNull null
+            }
+            val trigger = line.substringBefore(sep).trim()
+            val replacement = line.substringAfter(sep).trim()
+            if (trigger.isNotEmpty() && replacement.isNotEmpty()) {
+                SnippetRule(trigger, replacement)
+            } else {
+                null
+            }
+        }
+        .toList()
+
+    /** Applies deterministic case-insensitive word-boundary snippet/replacement rules. */
+    fun applySnippets(input: String): String {
+        val rules = snippetRules()
+        if (rules.isEmpty() || input.isBlank()) return input
+        var output = input
+        rules.forEach { rule ->
+            val regex = Regex("\\b${Pattern.quote(rule.trigger)}\\b", RegexOption.IGNORE_CASE)
+            output = regex.replace(output) { rule.replacement }
+        }
+        return output
+    }
 
     companion object {
         private const val MAX_WHISPER_PROMPT_CHARS = 350

@@ -6,6 +6,9 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -13,10 +16,11 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.sqrt
 
 /**
- * Records 16 kHz mono 16-bit PCM audio and writes a standard RIFF/WAVE file in internal cacheDir
- * so Groq Whisper auto-detects the container format cleanly.
+ * Records 16 kHz mono 16-bit PCM audio as a standard RIFF/WAVE file in internal cacheDir
+ * and emits real smoothed RMS mic levels ([amplitude]) for reactive waveforms.
  */
 @Singleton
 class VoiceRecorder @Inject constructor(
@@ -26,6 +30,9 @@ class VoiceRecorder @Inject constructor(
     private var audioRecord: AudioRecord? = null
     private var recordingThread: Thread? = null
     private var outputFile: File? = null
+
+    private val _amplitude = MutableStateFlow(0f)
+    val amplitude: StateFlow<Float> = _amplitude.asStateFlow()
 
     @SuppressLint("MissingPermission")
     fun start(): Result<Unit> = runCatching {
@@ -51,6 +58,7 @@ class VoiceRecorder @Inject constructor(
 
         outputFile = file
         audioRecord = recorder
+        _amplitude.value = 0f
         recorder.startRecording()
 
         recordingThread = Thread({ writeWavStream(recorder, file, minBuffer) }, "flowvoice-recorder").apply {
@@ -58,6 +66,7 @@ class VoiceRecorder @Inject constructor(
         }
     }.onFailure {
         isRecording.set(false)
+        _amplitude.value = 0f
         audioRecord?.release()
         audioRecord = null
     }
@@ -70,6 +79,7 @@ class VoiceRecorder @Inject constructor(
         audioRecord?.release()
         audioRecord = null
         recordingThread = null
+        _amplitude.value = 0f
 
         val file = outputFile ?: error("Recording file missing.")
         outputFile = null
@@ -87,6 +97,7 @@ class VoiceRecorder @Inject constructor(
         audioRecord?.release()
         audioRecord = null
         recordingThread = null
+        _amplitude.value = 0f
         outputFile?.delete()
         outputFile = null
     }
@@ -94,22 +105,44 @@ class VoiceRecorder @Inject constructor(
     private fun writeWavStream(recorder: AudioRecord, file: File, bufferSize: Int) {
         val pcmBuffer = ByteArray(bufferSize)
         var totalAudioBytes = 0L
+        var smoothed = 0f
 
         try {
             file.outputStream().use { out ->
-                out.write(ByteArray(WAV_HEADER_BYTES)) // placeholder patched once recording stops
+                out.write(ByteArray(WAV_HEADER_BYTES))
                 while (isRecording.get() && totalAudioBytes < MAX_AUDIO_BYTES) {
                     val read = recorder.read(pcmBuffer, 0, pcmBuffer.size)
                     if (read > 0) {
                         out.write(pcmBuffer, 0, read)
                         totalAudioBytes += read
+                        val rms = computeNormalizedRms(pcmBuffer, read)
+                        smoothed = smoothed * 0.55f + rms * 0.45f
+                        _amplitude.value = smoothed
                     }
                 }
             }
             patchWavHeader(file, totalAudioBytes)
         } catch (_: Exception) {
             file.delete()
+        } finally {
+            _amplitude.value = 0f
         }
+    }
+
+    private fun computeNormalizedRms(buffer: ByteArray, length: Int): Float {
+        var sum = 0.0
+        var samples = 0
+        var i = 0
+        while (i + 1 < length) {
+            val sample = ((buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xFF)).toShort()
+            sum += sample.toDouble() * sample.toDouble()
+            samples++
+            i += 2
+        }
+        if (samples == 0) return 0f
+        val rms = sqrt(sum / samples)
+        // Boost normal speech (~2500-9000 RMS) into a responsive 0..1 curve.
+        return (rms / 8500.0).toFloat().coerceIn(0f, 1f)
     }
 
     private fun patchWavHeader(file: File, totalAudioBytes: Long) {
@@ -120,8 +153,8 @@ class VoiceRecorder @Inject constructor(
             putInt(totalDataLen.toInt())
             put("WAVE".toByteArray(Charsets.US_ASCII))
             put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16) // PCM subchunk size
-            putShort(1) // PCM format
+            putInt(16)
+            putShort(1)
             putShort(CHANNELS.toShort())
             putInt(SAMPLE_RATE)
             putInt(byteRate)
@@ -144,7 +177,6 @@ class VoiceRecorder @Inject constructor(
         const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
         const val WAV_HEADER_BYTES = 44
         const val THREAD_JOIN_TIMEOUT_MS = 2_000L
-        // Hard cap (~5 minutes of 16 kHz mono PCM16) to bound local storage and API usage.
         const val MAX_AUDIO_BYTES = 16_000L * 2 * 60 * 5
     }
 }
