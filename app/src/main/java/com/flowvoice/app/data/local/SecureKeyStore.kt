@@ -77,7 +77,13 @@ class SecureKeyStore @Inject constructor(
         toneMode = com.flowvoice.app.domain.model.ToneMode.fromStorageKey(
             prefs.getString(KEY_TONE_MODE, null)
         ),
-        personalDictionary = prefs.getString(KEY_DICTIONARY, "").orEmpty()
+        personalDictionary = prefs.getString(KEY_DICTIONARY, "").orEmpty(),
+        themeMode = com.flowvoice.app.domain.model.ThemeMode.fromStorageKey(
+            prefs.getString(KEY_THEME_MODE, null)
+        ),
+        bubbleMode = com.flowvoice.app.domain.model.BubbleMode.fromStorageKey(
+            prefs.getString(KEY_BUBBLE_MODE, null)
+        )
     )
 
     fun saveSettings(settings: DictationSettings) {
@@ -86,6 +92,8 @@ class SecureKeyStore @Inject constructor(
             .putBoolean(KEY_REMOVE_FILLERS, settings.removeFillers)
             .putString(KEY_TONE_MODE, settings.toneMode.storageKey)
             .putString(KEY_DICTIONARY, settings.personalDictionary.trim())
+            .putString(KEY_THEME_MODE, settings.themeMode.storageKey)
+            .putString(KEY_BUBBLE_MODE, settings.bubbleMode.storageKey)
             .apply()
     }
 
@@ -122,5 +130,7 @@ class SecureKeyStore @Inject constructor(
         const val KEY_REMOVE_FILLERS = "remove_fillers"
         const val KEY_TONE_MODE = "tone_mode"
         const val KEY_DICTIONARY = "personal_dictionary"
+        const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_BUBBLE_MODE = "bubble_mode"
     }
 }

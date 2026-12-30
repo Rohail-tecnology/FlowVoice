@@ -155,6 +155,14 @@ class DictationViewModel @Inject constructor(
         updateSettings { it.copy(personalDictionary = terms.trim()) }
     }
 
+    fun updateThemeMode(themeMode: com.flowvoice.app.domain.model.ThemeMode) {
+        updateSettings { it.copy(themeMode = themeMode) }
+    }
+
+    fun updateBubbleMode(bubbleMode: com.flowvoice.app.domain.model.BubbleMode) {
+        updateSettings { it.copy(bubbleMode = bubbleMode) }
+    }
+
     private fun updateSettings(transform: (DictationSettings) -> DictationSettings) {
         val updated = transform(_uiState.value.settings)
         secureKeyStore.saveSettings(updated)

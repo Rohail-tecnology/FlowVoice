@@ -8,34 +8,58 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Minimal-privilege AccessibilityService that ONLY runs when FlowVoice explicitly calls
- * [insertOrCopy]. It never logs keystrokes, never reads passwords, and never makes network calls.
+ * Minimal-privilege AccessibilityService that powers:
+ * 1) Smart bubble visibility: detects whether a non-password text box is currently focused.
+ * 2) Cursor text insertion: inserts dictated text ONLY when FlowVoice calls [insertOrCopy].
+ *
+ * Privacy guarantee: never reads passwords, never logs keystrokes, never makes network calls.
  */
 class FlowVoiceAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        _isConnected.value = true
+        refreshFocusState()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally no-op: FlowVoice only inspects the focused field on explicit dictation stop.
+        if (event == null) return
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> refreshFocusState()
+            else -> Unit
+        }
     }
 
     override fun onInterrupt() {
-        // Nothing ongoing to interrupt.
+        _isTextInputFocused.value = false
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        instance = null
+        clearState()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        instance = null
+        clearState()
         super.onDestroy()
+    }
+
+    private fun clearState() {
+        instance = null
+        _isConnected.value = false
+        _isTextInputFocused.value = false
+    }
+
+    private fun refreshFocusState() {
+        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        _isTextInputFocused.value = node != null && node.isEditable && !node.isPassword
     }
 
     private fun insertAtCursor(text: String): Boolean {
@@ -75,10 +99,12 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         @Volatile
         private var instance: FlowVoiceAccessibilityService? = null
 
-        /**
-         * Inserts [text] into the currently focused non-password input field.
-         * Returns true if inserted into the field, false if copied to clipboard as fallback.
-         */
+        private val _isConnected = MutableStateFlow(false)
+        val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        private val _isTextInputFocused = MutableStateFlow(false)
+        val isTextInputFocused: StateFlow<Boolean> = _isTextInputFocused.asStateFlow()
+
         fun insertOrCopy(context: Context, text: String): Boolean {
             val service = instance
             if (service != null && service.insertAtCursor(text)) {

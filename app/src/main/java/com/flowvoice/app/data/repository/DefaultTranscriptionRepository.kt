@@ -47,15 +47,20 @@ class DefaultTranscriptionRepository @Inject constructor(
                 )
             }
 
-            // Polish text using Groq LLM when a rewrite tone is selected (safe fallback to raw text).
-            val finalText = groqTextCleanupClient.polish(response.text, apiKey, settings.toneMode)
+            val finalText = groqTextCleanupClient.polish(
+                rawTranscript = response.text,
+                apiKey = apiKey,
+                toneMode = settings.toneMode,
+                isHinglish = settings.isHinglish
+            )
 
             val now = System.currentTimeMillis()
             val entity = TranscriptEntity(
                 text = finalText,
-                language = response.language,
+                language = if (settings.isHinglish) "hinglish" else response.language,
                 durationSeconds = response.durationSeconds,
-                createdAtMillis = now
+                createdAtMillis = now,
+                toneLabel = settings.toneMode.label
             )
             val id = transcriptDao.insert(entity)
             Result.success(entity.copy(id = id).toDomain())

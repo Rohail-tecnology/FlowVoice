@@ -45,8 +45,7 @@ class GroqSttClient @Inject constructor(
                 .addFormDataPart("response_format", "verbose_json")
                 .addFormDataPart("temperature", "0")
 
-            val language = settings.languageCode.trim()
-            if (language.isNotEmpty()) {
+            settings.whisperLanguageCode()?.let { language ->
                 bodyBuilder.addFormDataPart("language", language)
             }
 

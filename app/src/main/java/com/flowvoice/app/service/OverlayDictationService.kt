@@ -15,15 +15,19 @@ import android.os.Build
 import android.os.IBinder
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.flowvoice.app.MainActivity
+import com.flowvoice.app.R
 import com.flowvoice.app.data.audio.VoiceRecorder
 import com.flowvoice.app.data.local.SecureKeyStore
+import com.flowvoice.app.domain.model.BubbleMode
 import com.flowvoice.app.domain.repository.TranscriptionRepository
 import com.flowvoice.app.ui.util.PermissionHelper
 import dagger.hilt.android.AndroidEntryPoint
@@ -36,13 +40,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import java.util.Locale
 import javax.inject.Inject
 import kotlin.math.abs
 
 /**
- * Foreground microphone service rendering a compact draggable floating mic pill over any app.
- * Reuses the exact same [VoiceRecorder], [TranscriptionRepository], and [SecureKeyStore] as the UI.
+ * Refined Wispr Flow-style floating voice orb:
+ * - In Smart mode (with Accessibility active), it smoothly fades in ONLY when a non-password
+ *   text field is focused and disappears when you leave it.
+ * - Rests as a sleek 48dp forest-green waveform orb and expands into a crisp pill while listening.
  */
 @AndroidEntryPoint
 class OverlayDictationService : Service() {
@@ -53,13 +61,18 @@ class OverlayDictationService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var windowManager: WindowManager
-    private var overlayView: View? = null
-    private var statusLabel: TextView? = null
-    private var dotView: View? = null
+    private var pillContainer: LinearLayout? = null
+    private var pillBg: GradientDrawable? = null
+    private var waveIcon: ImageView? = null
+    private var pulseDot: View? = null
+    private var statusText: TextView? = null
     private var timerJob: Job? = null
-    private var resetLabelJob: Job? = null
+    private var resetJob: Job? = null
+    private var hideDebounceJob: Job? = null
 
     private var pillState = PillState.IDLE
+    private var isShowingFeedback = false
+    private var focusAllowed = true
 
     private enum class PillState { IDLE, RECORDING, TRANSCRIBING }
 
@@ -74,27 +87,79 @@ class OverlayDictationService : Service() {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         ensureNotificationChannel()
         startAsForeground()
-        showOverlayPill()
+        buildFloatingOrb()
+        observeSmartVisibility()
         _isRunning.value = true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_REFRESH_MODE -> applyVisibility()
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         timerJob?.cancel()
-        resetLabelJob?.cancel()
+        resetJob?.cancel()
+        hideDebounceJob?.cancel()
         voiceRecorder.cancel()
         scope.cancel()
-        overlayView?.let { runCatching { windowManager.removeView(it) } }
-        overlayView = null
+        pillContainer?.let { runCatching { windowManager.removeView(it) } }
+        pillContainer = null
         _isRunning.value = false
         super.onDestroy()
+    }
+
+    private fun observeSmartVisibility() {
+        scope.launch {
+            combine(
+                FlowVoiceAccessibilityService.isConnected,
+                FlowVoiceAccessibilityService.isTextInputFocused
+            ) { connected, focused ->
+                connected to focused
+            }.collect { (connected, focused) ->
+                val smartMode = secureKeyStore.loadSettings().bubbleMode == BubbleMode.SMART_AUTO
+                focusAllowed = !smartMode || !connected || focused
+                if (focusAllowed) {
+                    hideDebounceJob?.cancel()
+                    applyVisibility()
+                } else {
+                    hideDebounceJob?.cancel()
+                    hideDebounceJob = scope.launch {
+                        delay(HIDE_DEBOUNCE_MS)
+                        applyVisibility()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyVisibility() {
+        val view = pillContainer ?: return
+        val smartMode = secureKeyStore.loadSettings().bubbleMode == BubbleMode.SMART_AUTO
+        val connected = FlowVoiceAccessibilityService.isConnected.value
+        val shouldShow = !smartMode ||
+            !connected ||
+            focusAllowed ||
+            pillState != PillState.IDLE ||
+            isShowingFeedback
+
+        if (shouldShow && view.visibility != View.VISIBLE) {
+            view.alpha = 0f
+            view.scaleX = 0.85f
+            view.scaleY = 0.85f
+            view.visibility = View.VISIBLE
+            view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start()
+        } else if (!shouldShow && view.visibility == View.VISIBLE) {
+            view.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(160)
+                .withEndAction { view.visibility = View.GONE }
+                .start()
+        }
     }
 
     private fun startAsForeground() {
@@ -113,10 +178,10 @@ class OverlayDictationService : Service() {
     private fun ensureNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "FlowVoice Floating Bubble",
+            "FlowVoice Assistant",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Keeps the floating dictation mic ready over other apps."
+            description = "Keeps the smart voice bubble ready when you tap a text box."
         }
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(channel)
@@ -136,17 +201,17 @@ class OverlayDictationService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("FlowVoice ready")
-            .setContentText("Tap the floating mic pill to dictate anywhere.")
+            .setSmallIcon(R.drawable.ic_flow_wave)
+            .setContentTitle("FlowVoice active")
+            .setContentText("Smart bubble appears when you tap a text field.")
             .setContentIntent(openIntent)
             .setOngoing(true)
-            .addAction(0, "Stop", stopIntent)
+            .addAction(0, "Turn off", stopIntent)
             .build()
     }
 
-    private fun showOverlayPill() {
-        val minTouchPx = dp(48)
+    private fun buildFloatingOrb() {
+        val orbSize = dp(48)
         val windowParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -154,63 +219,64 @@ class OverlayDictationService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(20)
-            y = dp(220)
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            x = dp(12)
+            y = dp(40)
         }
 
-        val pill = LinearLayout(this).apply {
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(24).toFloat()
+            setColor(COLOR_FOREST)
+            setStroke(dp(1), COLOR_BORDER_IDLE)
+        }
+        pillBg = bg
+
+        val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = minTouchPx
-            setPadding(dp(14), dp(4), dp(4), dp(4))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(24).toFloat()
-                setColor(Color.parseColor("#E61C1B1F"))
-                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
-            }
-            elevation = dp(6).toFloat()
+            gravity = Gravity.CENTER
+            minimumWidth = orbSize
+            minimumHeight = orbSize
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = bg
+            elevation = dp(8).toFloat()
+            contentDescription = "FlowVoice dictation bubble"
         }
 
-        val indicator = View(this).apply {
-            val size = dp(10)
+        val dot = View(this).apply {
+            val size = dp(9)
             layoutParams = LinearLayout.LayoutParams(size, size).apply {
                 marginEnd = dp(8)
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(COLOR_IDLE)
+                setColor(COLOR_CORAL)
             }
+            visibility = View.GONE
         }
-        dotView = indicator
+        pulseDot = dot
+
+        val icon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_flow_wave)
+            setColorFilter(COLOR_CREAM)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+        }
+        waveIcon = icon
 
         val label = TextView(this).apply {
-            text = "Speak"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            contentDescription = "Tap to start or stop voice dictation"
-            setPadding(0, dp(8), dp(8), dp(8))
+            setTextColor(COLOR_CREAM)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            visibility = View.GONE
         }
-        statusLabel = label
+        statusText = label
 
-        val closeButton = TextView(this).apply {
-            text = "×"
-            setTextColor(Color.parseColor("#CCFFFFFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            gravity = Gravity.CENTER
-            contentDescription = "Close floating mic bubble"
-            layoutParams = LinearLayout.LayoutParams(minTouchPx, minTouchPx)
-            setOnClickListener { stopSelf() }
-        }
+        container.addView(dot)
+        container.addView(icon)
+        container.addView(label)
+        attachDragAndTapListener(container, windowParams)
 
-        pill.addView(indicator)
-        pill.addView(label)
-        pill.addView(closeButton)
-        attachDragAndTapListener(pill, windowParams)
-
-        windowManager.addView(pill, windowParams)
-        overlayView = pill
+        windowManager.addView(container, windowParams)
+        pillContainer = container
     }
 
     private fun attachDragAndTapListener(view: View, params: WindowManager.LayoutParams) {
@@ -232,11 +298,12 @@ class OverlayDictationService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchStartX).toInt()
+                    // Since gravity is END, moving finger left increases x margin from right edge.
+                    val dx = (touchStartX - event.rawX).toInt()
                     val dy = (event.rawY - touchStartY).toInt()
                     if (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx) {
                         moved = true
-                        params.x = startX + dx
+                        params.x = (startX + dx).coerceAtLeast(0)
                         params.y = startY + dy
                         runCatching { windowManager.updateViewLayout(view, params) }
                     }
@@ -244,8 +311,9 @@ class OverlayDictationService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         view.performClick()
-                        handlePillTap()
+                        handleTap()
                     }
                     true
                 }
@@ -254,42 +322,43 @@ class OverlayDictationService : Service() {
         }
     }
 
-    private fun handlePillTap() {
-        resetLabelJob?.cancel()
+    private fun handleTap() {
+        resetJob?.cancel()
+        isShowingFeedback = false
         when (pillState) {
             PillState.IDLE -> startDictation()
-            PillState.RECORDING -> stopAndInject()
+            PillState.RECORDING -> stopAndInsert()
             PillState.TRANSCRIBING -> Unit
         }
     }
 
     private fun startDictation() {
         if (!secureKeyStore.hasApiKey()) {
-            showTransientStatus("Add API key", COLOR_ERROR)
+            showExpandedFeedback("Add API key", COLOR_CORAL)
             return
         }
         voiceRecorder.start()
             .onSuccess {
                 pillState = PillState.RECORDING
-                setStatus("0s", COLOR_RECORDING)
+                showRecordingPill(0)
                 startTimer()
             }
             .onFailure {
-                showTransientStatus("Mic busy", COLOR_ERROR)
+                showExpandedFeedback("Mic busy", COLOR_CORAL)
             }
     }
 
-    private fun stopAndInject() {
+    private fun stopAndInsert() {
         timerJob?.cancel()
         val audioFile = voiceRecorder.stop()
             .getOrElse {
                 pillState = PillState.IDLE
-                showTransientStatus("Too short", COLOR_ERROR)
+                showExpandedFeedback("Too short", COLOR_CORAL)
                 return
             }
 
         pillState = PillState.TRANSCRIBING
-        setStatus("...", COLOR_WORKING)
+        showExpandedPill("Polishing…", COLOR_AMBER, COLOR_CHARCOAL)
 
         val settings = secureKeyStore.loadSettings()
         scope.launch {
@@ -300,11 +369,14 @@ class OverlayDictationService : Service() {
                         transcript.text
                     )
                     pillState = PillState.IDLE
-                    showTransientStatus(if (inserted) "Inserted" else "Copied", COLOR_DONE)
+                    showExpandedFeedback(
+                        if (inserted) "Inserted" else "Copied",
+                        COLOR_SAGE
+                    )
                 }
                 .onFailure {
                     pillState = PillState.IDLE
-                    showTransientStatus("Error", COLOR_ERROR)
+                    showExpandedFeedback("Try again", COLOR_CORAL)
                 }
         }
     }
@@ -316,23 +388,51 @@ class OverlayDictationService : Service() {
             while (pillState == PillState.RECORDING) {
                 delay(1_000L)
                 seconds++
-                statusLabel?.text = "${seconds}s"
+                statusText?.text = formatTimer(seconds)
             }
         }
     }
 
-    private fun setStatus(text: String, dotColor: Int) {
-        statusLabel?.text = text
-        (dotView?.background as? GradientDrawable)?.setColor(dotColor)
+    private fun showRecordingPill(seconds: Int) {
+        showExpandedPill(formatTimer(seconds), COLOR_CORAL, COLOR_CHARCOAL)
     }
 
-    private fun showTransientStatus(text: String, dotColor: Int) {
-        setStatus(text, dotColor)
-        resetLabelJob?.cancel()
-        resetLabelJob = scope.launch {
-            delay(2_000L)
-            if (pillState == PillState.IDLE) setStatus("Speak", COLOR_IDLE)
+    private fun showExpandedPill(text: String, dotColor: Int, bgColor: Int) {
+        pillBg?.setColor(bgColor)
+        pillBg?.setStroke(dp(1), dotColor)
+        waveIcon?.visibility = View.GONE
+        (pulseDot?.background as? GradientDrawable)?.setColor(dotColor)
+        pulseDot?.visibility = View.VISIBLE
+        statusText?.text = text
+        statusText?.visibility = View.VISIBLE
+    }
+
+    private fun showExpandedFeedback(text: String, dotColor: Int) {
+        isShowingFeedback = true
+        showExpandedPill(text, dotColor, COLOR_CHARCOAL)
+        resetJob?.cancel()
+        resetJob = scope.launch {
+            delay(1_700L)
+            isShowingFeedback = false
+            if (pillState == PillState.IDLE) {
+                collapseToOrb()
+                applyVisibility()
+            }
         }
+    }
+
+    private fun collapseToOrb() {
+        pillBg?.setColor(COLOR_FOREST)
+        pillBg?.setStroke(dp(1), COLOR_BORDER_IDLE)
+        pulseDot?.visibility = View.GONE
+        statusText?.visibility = View.GONE
+        waveIcon?.visibility = View.VISIBLE
+    }
+
+    private fun formatTimer(totalSeconds: Int): String {
+        val m = totalSeconds / 60
+        val s = totalSeconds % 60
+        return String.format(Locale.US, "%d:%02d", m, s)
     }
 
     private fun dp(value: Int): Int =
@@ -343,22 +443,34 @@ class OverlayDictationService : Service() {
         ).toInt()
 
     companion object {
-        private const val CHANNEL_ID = "flowvoice_overlay_channel"
+        private const val CHANNEL_ID = "flowvoice_smart_bubble"
         private const val NOTIFICATION_ID = 1001
-        const val ACTION_STOP = "com.flowvoice.app.action.STOP_OVERLAY"
+        private const val HIDE_DEBOUNCE_MS = 350L
 
-        private val COLOR_IDLE = Color.parseColor("#FF7C9CFF")
-        private val COLOR_RECORDING = Color.parseColor("#FFFF5A5F")
-        private val COLOR_WORKING = Color.parseColor("#FFFFC145")
-        private val COLOR_DONE = Color.parseColor("#FF4CD964")
-        private val COLOR_ERROR = Color.parseColor("#FFFF5A5F")
+        const val ACTION_STOP = "com.flowvoice.app.action.STOP_OVERLAY"
+        const val ACTION_REFRESH_MODE = "com.flowvoice.app.action.REFRESH_MODE"
+
+        private val COLOR_FOREST = Color.parseColor("#FF1E4D3B")
+        private val COLOR_CHARCOAL = Color.parseColor("#EE1C1917")
+        private val COLOR_CREAM = Color.parseColor("#FFFAF6F0")
+        private val COLOR_BORDER_IDLE = Color.parseColor("#55FAF6F0")
+        private val COLOR_CORAL = Color.parseColor("#FFE06D53")
+        private val COLOR_AMBER = Color.parseColor("#FFE6B35A")
+        private val COLOR_SAGE = Color.parseColor("#FF7FC4A4")
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
         fun start(context: Context) {
-            val intent = Intent(context, OverlayDictationService::class.java)
-            context.startForegroundService(intent)
+            context.startForegroundService(Intent(context, OverlayDictationService::class.java))
+        }
+
+        fun refreshMode(context: Context) {
+            if (_isRunning.value) {
+                context.startService(
+                    Intent(context, OverlayDictationService::class.java).setAction(ACTION_REFRESH_MODE)
+                )
+            }
         }
 
         fun stop(context: Context) {

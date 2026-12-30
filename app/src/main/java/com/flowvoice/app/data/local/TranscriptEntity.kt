@@ -2,6 +2,7 @@ package com.flowvoice.app.data.local
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.flowvoice.app.domain.model.ToneMode
 import com.flowvoice.app.domain.model.Transcript
 
 @Entity(tableName = "transcripts")
@@ -10,7 +11,8 @@ data class TranscriptEntity(
     val text: String,
     val language: String?,
     val durationSeconds: Double?,
-    val createdAtMillis: Long
+    val createdAtMillis: Long,
+    val toneLabel: String = ToneMode.CLEAN.label
 )
 
 fun TranscriptEntity.toDomain(): Transcript = Transcript(
@@ -18,5 +20,6 @@ fun TranscriptEntity.toDomain(): Transcript = Transcript(
     text = text,
     language = language,
     durationSeconds = durationSeconds,
-    createdAtMillis = createdAtMillis
+    createdAtMillis = createdAtMillis,
+    toneLabel = toneLabel
 )

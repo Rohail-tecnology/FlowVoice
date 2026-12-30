@@ -2,15 +2,18 @@ package com.flowvoice.app.ui.navigation
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -21,6 +24,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -28,6 +33,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.flowvoice.app.service.OverlayDictationService
 import com.flowvoice.app.ui.screens.HistoryScreen
 import com.flowvoice.app.ui.screens.HomeScreen
 import com.flowvoice.app.ui.screens.SettingsScreen
@@ -40,15 +46,16 @@ private enum class Destination(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    Home("home", "Home", Icons.Filled.Mic, Icons.Outlined.Mic),
-    History("history", "History", Icons.Filled.History, Icons.Outlined.History),
-    Settings("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+    Home("home", "Flow", Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq),
+    History("history", "Journal", Icons.Filled.Book, Icons.Outlined.Book),
+    Settings("settings", "Studio", Icons.Filled.Tune, Icons.Outlined.Tune)
 }
 
 @Composable
 fun FlowVoiceRoot(
     viewModel: DictationViewModel = hiltViewModel()
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -71,22 +78,36 @@ fun FlowVoiceRoot(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar {
-                Destination.entries.forEach { destination ->
-                    val selected = currentRoute == destination.route
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { navigateTo(destination) },
-                        icon = {
-                            Icon(
-                                imageVector = if (selected) destination.selectedIcon else destination.unselectedIcon,
-                                contentDescription = destination.label
-                            )
-                        },
-                        label = { Text(destination.label) }
-                    )
+            androidx.compose.foundation.layout.Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 0.dp
+                ) {
+                    Destination.entries.forEach { destination ->
+                        val selected = currentRoute == destination.route
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { navigateTo(destination) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) destination.selectedIcon else destination.unselectedIcon,
+                                    contentDescription = destination.label
+                                )
+                            },
+                            label = { Text(destination.label) }
+                        )
+                    }
                 }
             }
         }
@@ -102,6 +123,10 @@ fun FlowVoiceRoot(
                     onToggleRecording = viewModel::toggleRecording,
                     onDismissError = viewModel::dismissError,
                     onOpenSettings = { navigateTo(Destination.Settings) },
+                    onBubbleModeChange = { mode ->
+                        viewModel.updateBubbleMode(mode)
+                        OverlayDictationService.refreshMode(context)
+                    },
                     onShowMessage = showMessage
                 )
             }
@@ -119,7 +144,7 @@ fun FlowVoiceRoot(
                     settings = uiState.settings,
                     onSaveApiKey = { key ->
                         viewModel.saveApiKey(key)
-                        showMessage("API key saved securely.")
+                        showMessage("API key encrypted and saved.")
                     },
                     onClearApiKey = {
                         viewModel.clearApiKey()
@@ -130,7 +155,12 @@ fun FlowVoiceRoot(
                     onToneModeChange = viewModel::updateToneMode,
                     onDictionarySave = { terms ->
                         viewModel.updatePersonalDictionary(terms)
-                        showMessage("Personal dictionary saved.")
+                        showMessage("Dictionary updated.")
+                    },
+                    onThemeModeChange = viewModel::updateThemeMode,
+                    onBubbleModeChange = { mode ->
+                        viewModel.updateBubbleMode(mode)
+                        OverlayDictationService.refreshMode(context)
                     }
                 )
             }

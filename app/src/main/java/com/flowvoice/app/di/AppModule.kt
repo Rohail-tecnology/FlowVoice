@@ -36,7 +36,8 @@ object AppModule {
             context,
             FlowVoiceDatabase::class.java,
             "flowvoice.db"
-        ).build()
+        ).fallbackToDestructiveMigration()
+            .build()
 
     @Provides
     fun provideTranscriptDao(database: FlowVoiceDatabase): TranscriptDao =
