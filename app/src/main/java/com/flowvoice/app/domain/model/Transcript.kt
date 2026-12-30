@@ -3,6 +3,8 @@ package com.flowvoice.app.domain.model
 import java.util.Locale
 import java.util.regex.Pattern
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 data class Transcript(
     val id: Long = 0,
     val text: String,
@@ -12,12 +14,14 @@ data class Transcript(
     val toneLabel: String = ToneMode.CLEAN.label
 ) {
     val wordCount: Int
-        get() = text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+        get() = text.trim().split(WHITESPACE_REGEX).count { it.isNotEmpty() }
 
     fun formatMeta(prefix: String? = null): String = buildList {
         if (!prefix.isNullOrBlank()) add(prefix)
         if (!language.isNullOrBlank()) add(language.uppercase(Locale.US))
-        if (durationSeconds != null) add(String.format(Locale.US, "%.1fs", durationSeconds))
+        if (durationSeconds != null && durationSeconds.isFinite() && durationSeconds >= 0.0) {
+            add(String.format(Locale.US, "%.1fs", durationSeconds))
+        }
     }.joinToString(" · ")
 }
 
@@ -54,8 +58,8 @@ enum class ToneMode(
 
 enum class ThemeMode(val storageKey: String, val label: String) {
     SYSTEM("system", "System"),
-    LIGHT("light", "Cream"),
-    DARK("dark", "Charcoal");
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark");
 
     companion object {
         fun fromStorageKey(value: String?): ThemeMode =

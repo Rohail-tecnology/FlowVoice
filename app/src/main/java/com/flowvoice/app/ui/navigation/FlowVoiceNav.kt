@@ -1,13 +1,16 @@
 package com.flowvoice.app.ui.navigation
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,7 +51,7 @@ private enum class Destination(
     val unselectedIcon: ImageVector
 ) {
     Home("home", "Flow", Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq),
-    History("history", "Journal", Icons.Filled.MenuBook, Icons.Outlined.MenuBook),
+    History("history", "Journal", Icons.AutoMirrored.Filled.MenuBook, Icons.AutoMirrored.Outlined.MenuBook),
     Settings("settings", "Studio", Icons.Filled.Tune, Icons.Outlined.Tune)
 }
 
@@ -125,6 +128,8 @@ fun FlowVoiceRoot(
         NavHost(
             navController = navController,
             startDestination = Destination.Home.route,
+            enterTransition = { fadeIn(tween(150)) },
+            exitTransition = { fadeOut(tween(120)) },
             modifier = Modifier.padding(innerPadding)
         ) {
             composable(Destination.Home.route) {

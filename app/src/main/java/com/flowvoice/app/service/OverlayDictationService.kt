@@ -8,10 +8,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.service.quicksettings.TileService
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -142,6 +144,7 @@ class OverlayDictationService : Service() {
         buildFloatingOrb(startVisible = focusAllowed)
         observeEnvironment()
         _isRunning.value = true
+        syncQuickSettingsTile()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -190,7 +193,17 @@ class OverlayDictationService : Service() {
         pillParams = null
         removeDismissTarget()
         _isRunning.value = false
+        syncQuickSettingsTile()
         super.onDestroy()
+    }
+
+    private fun syncQuickSettingsTile() {
+        runCatching {
+            TileService.requestListeningState(
+                this,
+                ComponentName(this, FlowVoiceTileService::class.java)
+            )
+        }
     }
 
     private fun cancelAnimators() {

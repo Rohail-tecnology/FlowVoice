@@ -5,7 +5,17 @@ import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,9 +71,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -78,6 +92,7 @@ import com.flowvoice.app.ui.components.SectionCard
 import com.flowvoice.app.ui.components.VoiceWaveform
 import com.flowvoice.app.ui.state.DictationUiState
 import com.flowvoice.app.ui.util.PermissionHelper
+import java.text.NumberFormat
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.max
@@ -314,9 +329,13 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(20.dp)
             ) {
+                val haptics = LocalHapticFeedback.current
                 if (uiState.isRecording) {
                     Surface(
-                        onClick = onCancelRecording,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCancelRecording()
+                        },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -332,39 +351,83 @@ fun HomeScreen(
                     }
                 }
 
-                // Iconic hardware-grade shutter button: obsidian ink idle → studio red active
-                Surface(
-                    onClick = handleRecordClick,
-                    shape = CircleShape,
-                    color = if (uiState.isRecording) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                    contentColor = if (uiState.isRecording) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
-                    shadowElevation = if (uiState.isRecording) 8.dp else 2.dp,
-                    modifier = Modifier.size(76.dp),
-                    enabled = !uiState.isTranscribing
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        when {
-                            uiState.isTranscribing -> CircularProgressIndicator(
-                                modifier = Modifier.size(26.dp),
-                                strokeWidth = 2.5.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                            uiState.isRecording -> Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = "Stop recording",
-                                modifier = Modifier.size(34.dp)
-                            )
-                            else -> Icon(
-                                imageVector = Icons.Outlined.Mic,
-                                contentDescription = "Start dictation",
-                                modifier = Modifier.size(30.dp)
-                            )
+                Box(contentAlignment = Alignment.Center) {
+                    if (uiState.isRecording) {
+                        val pulseTransition = rememberInfiniteTransition(label = "shutter_pulse")
+                        val pulseProgress by pulseTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart
+                            ),
+                            label = "pulse_progress"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .graphicsLayer {
+                                    val s = 1f + pulseProgress * 0.48f
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = (1f - pulseProgress) * 0.35f
+                                }
+                                .background(
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    shape = CircleShape
+                                )
+                        )
+                    }
+
+                    // Iconic hardware-grade shutter button: obsidian ink idle → studio red active
+                    Surface(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            handleRecordClick()
+                        },
+                        shape = CircleShape,
+                        color = if (uiState.isRecording) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                        contentColor = if (uiState.isRecording) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
+                        shadowElevation = if (uiState.isRecording) 8.dp else 2.dp,
+                        modifier = Modifier.size(76.dp),
+                        enabled = !uiState.isTranscribing
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            val iconState = when {
+                                uiState.isTranscribing -> 2
+                                uiState.isRecording -> 1
+                                else -> 0
+                            }
+                            AnimatedContent(
+                                targetState = iconState,
+                                transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(100)) },
+                                label = "shutter_icon"
+                            ) { state ->
+                                when (state) {
+                                    2 -> CircularProgressIndicator(
+                                        modifier = Modifier.size(26.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    1 -> Icon(
+                                        imageVector = Icons.Rounded.Stop,
+                                        contentDescription = "Stop recording",
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.Outlined.Mic,
+                                        contentDescription = "Start dictation",
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
+        val formattedWords = remember(stats.words) { NumberFormat.getIntegerInstance().format(stats.words) }
         // Single airy typographic stats strip (zero 4-box clutter)
         Row(
             modifier = Modifier
@@ -372,7 +435,7 @@ fun HomeScreen(
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            StatColumn(value = stats.words.toString(), label = "words", modifier = Modifier.weight(1f))
+            StatColumn(value = formattedWords, label = "words", modifier = Modifier.weight(1f))
             VerticalDivider(modifier = Modifier.height(26.dp), color = MaterialTheme.colorScheme.outlineVariant)
             StatColumn(value = "${stats.minutesSaved}m", label = "saved", modifier = Modifier.weight(1f))
             VerticalDivider(modifier = Modifier.height(26.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -474,7 +537,7 @@ fun HomeScreen(
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                     ) {
                         Text("Turn off floating pill")
                     }
@@ -488,7 +551,7 @@ fun HomeScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Layers,

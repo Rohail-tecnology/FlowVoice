@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 
 /**
@@ -74,6 +75,7 @@ fun FlowVoiceLogoBadge(
 
 /**
  * Crisp precision studio equalizer driven by real smoothed RMS microphone loudness.
+ * Zero infinite animation overhead when idle (battery-friendly!).
  */
 @Composable
 fun VoiceWaveform(
@@ -85,16 +87,21 @@ fun VoiceWaveform(
     activeColor: Color = MaterialTheme.colorScheme.tertiary,
     idleColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.20f)
 ) {
-    val transition = rememberInfiniteTransition(label = "studio_wave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isActive) 800 else 1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave_phase"
-    )
+    val phase = if (isActive || isProcessing) {
+        val transition = rememberInfiniteTransition(label = "studio_wave")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (isActive) 800 else 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "wave_phase"
+        )
+        animated
+    } else {
+        0f
+    }
 
     val center = (barCount - 1) / 2f
     Row(
@@ -103,7 +110,7 @@ fun VoiceWaveform(
         verticalAlignment = Alignment.CenterVertically
     ) {
         repeat(barCount) { i ->
-            val distance = kotlin.math.abs(i - center) / center.coerceAtLeast(1f)
+            val distance = abs(i - center) / center.coerceAtLeast(1f)
             val weight = 1f - distance * 0.58f
             val ripple = ((sin(phase + i * 0.72f) + 1f) / 2f)
             val targetHeight = when {
