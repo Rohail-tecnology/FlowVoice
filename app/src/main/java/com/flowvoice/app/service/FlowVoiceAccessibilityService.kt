@@ -5,48 +5,64 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Hardened minimal-privilege AccessibilityService:
- * 1) Ignores keyboard/systemUI/self packages so per-app tone & smart focus don't flicker.
- * 2) Uses `event.source` fallback on TYPE_VIEW_FOCUSED when FOCUS_INPUT hasn't caught up yet.
- * 3) Fixes cursor == -1 bug (appends at end instead of prepending at index 0).
- * 4) Smart punctuation spacing & clipboard restore on ACTION_PASTE fallback.
+ * 1) Ignores keyboard/systemUI/self packages so per-app tone & smart focus stay rock-solid.
+ * 2) Tracks exact IME (soft keyboard) screen top via [AccessibilityWindowInfo.TYPE_INPUT_METHOD]
+ *    so the floating pill ALWAYS sits cleanly above the keyboard — never behind or covering keys.
+ * 3) Properly filters empty-field placeholder/hint text (including WhatsApp's "Message" bug where
+ *    custom EditTexts report hint text while `isShowingHintText` is false).
+ * 4) Calls `node.refresh()` before reads, fixes cursor == -1, smart punctuation spacing, and
+ *    restores the user's clipboard after ACTION_PASTE fallback.
  *
  * Privacy guarantee: never reads passwords, never logs keystrokes, never makes network calls.
  */
 class FlowVoiceAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val imeBoundsRect = Rect()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         _isConnected.value = true
+        updateKeyboardBounds()
         refreshFocusState(eventPackage = null, sourceNode = null)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         when (event.eventType) {
-            AccessibilityEvent.TYPE_VIEW_FOCUSED ->
+            AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
+                updateKeyboardBounds()
                 refreshFocusState(event.packageName?.toString(), event.source)
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                updateKeyboardBounds()
                 refreshFocusState(event.packageName?.toString(), null)
+            }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                updateKeyboardBounds()
+                refreshFocusState(eventPackage = null, sourceNode = null)
+            }
             else -> Unit
         }
     }
 
     override fun onInterrupt() {
         _isTextInputFocused.value = false
+        _keyboardTopPx.value = null
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -65,6 +81,22 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         _isConnected.value = false
         _isTextInputFocused.value = false
         _activePackageName.value = null
+        _keyboardTopPx.value = null
+    }
+
+    private fun updateKeyboardBounds() {
+        val imeWindow = runCatching {
+            windows?.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        }.getOrNull()
+        if (imeWindow == null) {
+            _keyboardTopPx.value = null
+            return
+        }
+        imeWindow.getBoundsInScreen(imeBoundsRect)
+        val screenHeight = resources.displayMetrics.heightPixels
+        // Ignore tiny IME accessory strips or bogus 0-height windows; accept real keyboards.
+        val isRealKeyboard = imeBoundsRect.height() > (screenHeight * 0.14f) && imeBoundsRect.top > 0
+        _keyboardTopPx.value = if (isRealKeyboard) imeBoundsRect.top else null
     }
 
     private fun refreshFocusState(eventPackage: String?, sourceNode: AccessibilityNodeInfo?) {
@@ -72,7 +104,7 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
             _activePackageName.value = eventPackage
         }
 
-        // Ignore transient windows like soft keyboards or volume sliders so the bubble stays steady.
+        // Ignore transient windows like soft keyboards or volume sliders so focus doesn't flicker.
         if (!eventPackage.isNullOrBlank() && isIgnoredPackage(eventPackage)) {
             return
         }
@@ -93,17 +125,68 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
             lower.contains("honeyboard") ||
             lower.contains("swiftkey") ||
             lower.contains("gboard") ||
+            lower.contains("samsung.android.icecone") ||
             lower.endsWith(".keyboard")
+    }
+
+    /**
+     * Extracts genuine user-entered text from an editable node, filtering out translucent
+     * placeholder/hint strings across standard Views, AppCompat, Compose, and WhatsApp.
+     */
+    private fun extractRealText(node: AccessibilityNodeInfo): String {
+        if (node.isShowingHintText) return ""
+        val raw = node.text?.toString().orEmpty()
+        if (raw.isEmpty()) return ""
+        val trimmedRaw = raw.trim()
+        if (trimmedRaw.isEmpty()) return ""
+
+        // 1. Standard hintText (API 26+)
+        val apiHint = node.hintText?.toString()?.trim().orEmpty()
+        if (apiHint.isNotEmpty() && trimmedRaw.equals(apiHint, ignoreCase = true)) {
+            return ""
+        }
+
+        // 2. Support library / Compose hint extra
+        val extraHint = node.extras
+            ?.getCharSequence(COMPAT_HINT_TEXT_KEY)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+        if (extraHint.isNotEmpty() && trimmedRaw.equals(extraHint, ignoreCase = true)) {
+            return ""
+        }
+
+        // 3. Custom widgets (e.g. WhatsApp's MentionableEntry) occasionally expose placeholder
+        //    "Message" as `text` with `isShowingHintText=false` when the cursor is at 0 / unknown.
+        val selStart = node.textSelectionStart
+        val selEnd = node.textSelectionEnd
+        val cursorAtOrigin = selStart <= 0 && selEnd <= 0
+        if (cursorAtOrigin) {
+            val contentDesc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (contentDesc.isNotEmpty() && trimmedRaw.equals(contentDesc, ignoreCase = true)) {
+                return ""
+            }
+            val pkg = node.packageName?.toString() ?: _activePackageName.value.orEmpty()
+            if (trimmedRaw.lowercase() in KNOWN_CHAT_PLACEHOLDERS &&
+                (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b" || pkg == "org.telegram.messenger" || pkg == "com.instagram.android")
+            ) {
+                return ""
+            }
+        }
+
+        return raw
     }
 
     private fun readEditableText(): String? {
         val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return null
-        if (!isEditableNonPassword(node) || node.isShowingHintText) return null
-        return node.text?.toString()?.takeIf { it.isNotBlank() }
+        runCatching { node.refresh() }
+        if (!isEditableNonPassword(node)) return null
+        return extractRealText(node).takeIf { it.isNotBlank() }
     }
 
     private fun writeText(text: String, replaceAll: Boolean): Boolean {
         val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return false
+        runCatching { node.refresh() }
         if (!isEditableNonPassword(node) || text.isEmpty()) return false
 
         val updated: String
@@ -112,18 +195,23 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
             updated = text
             cursorPos = text.length
         } else {
-            val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
-            // Fix: Android reports -1 when cursor selection is unknown — default to appending at end.
-            val rawStart = node.textSelectionStart
-            val rawEnd = node.textSelectionEnd
-            val selStart = if (rawStart < 0) existing.length else rawStart.coerceIn(0, existing.length)
-            val selEnd = if (rawEnd < 0) selStart else rawEnd.coerceIn(selStart, existing.length)
+            val existing = extractRealText(node)
+            if (existing.isEmpty()) {
+                updated = text
+                cursorPos = text.length
+            } else {
+                // Android reports -1 when cursor selection is unknown — append cleanly at the end.
+                val rawStart = node.textSelectionStart
+                val rawEnd = node.textSelectionEnd
+                val selStart = if (rawStart < 0) existing.length else rawStart.coerceIn(0, existing.length)
+                val selEnd = if (rawEnd < 0) selStart else rawEnd.coerceIn(selStart, existing.length)
 
-            val before = existing.substring(0, selStart)
-            val after = existing.substring(selEnd)
-            val insertion = joinWithSmartSpace(before, text)
-            updated = before + insertion + after
-            cursorPos = before.length + insertion.length
+                val before = existing.substring(0, selStart)
+                val after = existing.substring(selEnd)
+                val insertion = joinWithSmartSpace(before, text)
+                updated = before + insertion + after
+                cursorPos = before.length + insertion.length
+            }
         }
 
         val args = Bundle().apply {
@@ -138,8 +226,7 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
             return true
         }
 
-        // Fallback for WebViews / custom editors that reject ACTION_SET_TEXT:
-        // temporarily place text on clipboard, paste, then restore prior clip if paste succeeded.
+        // Fallback for WebViews / custom editors that reject ACTION_SET_TEXT.
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val previousClip = runCatching { clipboard.primaryClip }.getOrNull()
         clipboard.setPrimaryClip(ClipData.newPlainText("FlowVoice transcript", text))
@@ -165,6 +252,16 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val CLIPBOARD_RESTORE_DELAY_MS = 350L
+        private const val COMPAT_HINT_TEXT_KEY =
+            "androidx.view.accessibility.AccessibilityNodeInfoCompat.HINT_TEXT_KEY"
+        private val KNOWN_CHAT_PLACEHOLDERS = setOf(
+            "message",
+            "type a message",
+            "write a message",
+            "message…",
+            "message...",
+            "reply"
+        )
 
         @Volatile
         private var instance: FlowVoiceAccessibilityService? = null
@@ -177,6 +274,9 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
 
         private val _activePackageName = MutableStateFlow<String?>(null)
         val activePackageName: StateFlow<String?> = _activePackageName.asStateFlow()
+
+        private val _keyboardTopPx = MutableStateFlow<Int?>(null)
+        val keyboardTopPx: StateFlow<Int?> = _keyboardTopPx.asStateFlow()
 
         fun readFocusedText(): String? = instance?.readEditableText()
 

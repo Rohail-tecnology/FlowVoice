@@ -1,7 +1,7 @@
 package com.flowvoice.app.ui.screens
 
 import android.content.Intent
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,31 +12,31 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,10 +45,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flowvoice.app.domain.model.ToneMode
 import com.flowvoice.app.domain.model.Transcript
@@ -84,7 +86,7 @@ fun HistoryScreen(
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("Clear journal?") },
-            text = { Text("This permanently deletes all saved local notes.") },
+            text = { Text("All saved local notes will be permanently removed.") },
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) { Text("Cancel") }
             },
@@ -95,7 +97,9 @@ fun HistoryScreen(
                         onClearAll()
                         onShowMessage("Journal cleared.")
                     }
-                ) { Text("Clear") }
+                ) {
+                    Text("Clear", color = MaterialTheme.colorScheme.error)
+                }
             }
         )
     }
@@ -105,31 +109,64 @@ fun HistoryScreen(
         ModalBottomSheet(
             onDismissRequest = { editingItem = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            containerColor = MaterialTheme.colorScheme.background
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = "Edit or re-polish",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Edit note",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row {
+                        IconButton(
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, draft.ifBlank { item.text })
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Share note"))
+                            }
+                        ) {
+                            Icon(Icons.Outlined.Share, contentDescription = "Share note")
+                        }
+                        IconButton(
+                            onClick = {
+                                onDelete(item.id)
+                                editingItem = null
+                            }
+                        ) {
+                            Icon(
+                                Icons.Outlined.Delete,
+                                contentDescription = "Delete note",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
                     minLines = 4,
-                    maxLines = 8,
+                    maxLines = 9,
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
+
                 Text(
-                    text = "Re-polish instantly with Groq",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "RE-POLISH WITH GROQ",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(
@@ -148,14 +185,15 @@ fun HistoryScreen(
                             },
                             label = { Text(mode.label) },
                             colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                             )
                         )
                     }
                 }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
                 ) {
                     TextButton(onClick = { editingItem = null }) { Text("Cancel") }
                     Button(
@@ -163,7 +201,11 @@ fun HistoryScreen(
                             onEditSave(item.id, draft, item.toneLabel)
                             editingItem = null
                         },
-                        enabled = draft.isNotBlank()
+                        enabled = draft.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
                     ) { Text("Save") }
                 }
             }
@@ -175,18 +217,18 @@ fun HistoryScreen(
             modifier = modifier
                 .fillMaxSize()
                 .padding(32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            FlowVoiceLogoBadge(size = 56.dp)
+            FlowVoiceLogoBadge(size = 48.dp)
             Text(
-                text = "Your voice journal is quiet",
+                text = "No notes yet",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Everything you dictate will appear here—clean, searchable, editable, and stored privately on your phone.",
+                text = "Dictated notes appear here privately on your device — searchable, editable, and ready to copy.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -199,7 +241,7 @@ fun HistoryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp, top = 20.dp, bottom = 8.dp),
+                .padding(start = 20.dp, end = 8.dp, top = 18.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -227,34 +269,53 @@ fun HistoryScreen(
                     Icon(
                         imageVector = Icons.Outlined.FileDownload,
                         contentDescription = "Export journal",
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 TextButton(onClick = { showClearDialog = true }) {
-                    Text("Clear")
+                    Text("Clear", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
 
-        OutlinedTextField(
+        // Borderless tonal search field (clean Apple Notes / Linear look)
+        TextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search notes or tones…") },
+            placeholder = {
+                Text(
+                    text = "Search notes",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
             singleLine = true,
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Clear search",
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             },
-            shape = RoundedCornerShape(999.dp),
-            colors = OutlinedTextFieldDefaults.colors(
+            shape = MaterialTheme.shapes.medium,
+            colors = TextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -266,31 +327,33 @@ fun HistoryScreen(
                 text = "No notes match \"$searchQuery\".",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(24.dp)
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)
             )
         } else {
+            // Flat hairline-divided editorial list — zero card soup!
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(items = filtered, key = { it.id }) { item ->
-                    TranscriptCard(
+                itemsIndexed(
+                    items = filtered,
+                    key = { _, item -> item.id }
+                ) { index, item ->
+                    TranscriptRow(
                         transcript = item,
-                        onEdit = { editingItem = item },
+                        onOpen = { editingItem = item },
                         onCopy = {
                             clipboard.setText(AnnotatedString(item.text))
                             onShowMessage("Copied to clipboard.")
-                        },
-                        onShare = {
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, item.text)
-                            }
-                            context.startActivity(Intent.createChooser(sendIntent, "Share note"))
-                        },
-                        onDelete = { onDelete(item.id) }
+                        }
                     )
+                    if (index < filtered.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                    }
                 }
             }
         }
@@ -298,103 +361,51 @@ fun HistoryScreen(
 }
 
 @Composable
-private fun TranscriptCard(
+private fun TranscriptRow(
     transcript: Transcript,
-    onEdit: () -> Unit,
-    onCopy: () -> Unit,
-    onShare: () -> Unit,
-    onDelete: () -> Unit
+    onOpen: () -> Unit,
+    onCopy: () -> Unit
 ) {
     val formattedDate = remember(transcript.createdAtMillis) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
             .format(Date(transcript.createdAtMillis))
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.Top
     ) {
         Column(
-            modifier = Modifier.padding(start = 18.dp, end = 6.dp, top = 16.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    Text(
-                        text = transcript.toneLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-                Text(
-                    text = "${transcript.wordCount} words",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
             Text(
                 text = transcript.text,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(end = 12.dp)
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = transcript.formatMeta(prefix = formattedDate),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onEdit) {
-                    Icon(
-                        imageVector = Icons.Outlined.Edit,
-                        contentDescription = "Edit or re-polish note",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                IconButton(onClick = onShare) {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = "Share note",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                IconButton(onClick = onCopy) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = "Copy note",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = "Delete note",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
+            Text(
+                text = "${transcript.toneLabel} · ${transcript.wordCount} words · $formattedDate",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onCopy) {
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = "Copy note",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(19.dp)
+            )
         }
     }
 }

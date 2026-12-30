@@ -3,11 +3,11 @@ package com.flowvoice.app.ui.navigation
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,7 +48,7 @@ private enum class Destination(
     val unselectedIcon: ImageVector
 ) {
     Home("home", "Flow", Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq),
-    History("history", "Journal", Icons.Filled.Book, Icons.Outlined.Book),
+    History("history", "Journal", Icons.Filled.MenuBook, Icons.Outlined.MenuBook),
     Settings("settings", "Studio", Icons.Filled.Tune, Icons.Outlined.Tune)
 }
 
@@ -84,9 +84,12 @@ fun FlowVoiceRoot(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             Column {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
                 NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    containerColor = MaterialTheme.colorScheme.background,
                     tonalElevation = 0.dp
                 ) {
                     Destination.entries.forEach { destination ->
@@ -107,7 +110,12 @@ fun FlowVoiceRoot(
                                     contentDescription = destination.label
                                 )
                             },
-                            label = { Text(destination.label) }
+                            label = {
+                                Text(
+                                    text = destination.label,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
                         )
                     }
                 }

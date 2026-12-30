@@ -6,8 +6,8 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,13 +18,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessibilityNew
-import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Key
@@ -32,19 +34,23 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -53,11 +59,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -76,6 +83,7 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     uiState: DictationUiState,
@@ -143,7 +151,7 @@ fun HomeScreen(
             }
             !hasMicPermission -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
             !hasOverlayPermission -> {
-                onShowMessage("Allow 'Display over other apps' for the smart bubble.")
+                onShowMessage("Allow 'Display over other apps' for the floating pill.")
                 PermissionHelper.openOverlaySettings(context)
             }
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -155,16 +163,17 @@ fun HomeScreen(
     }
 
     val stats = remember(uiState.history) { computeStats(uiState.history) }
-    val allCoreReady = uiState.hasApiKey && hasMicPermission && hasOverlayPermission && isAccessibilityOn
+    val readyCount = listOf(uiState.hasApiKey, hasMicPermission, hasOverlayPermission, isAccessibilityOn).count { it }
+    val allCoreReady = readyCount == 4
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        // Brand header
+        // Minimal top header — brand lockup + subtle live indicator dot
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -172,50 +181,51 @@ fun HomeScreen(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                FlowVoiceLogoBadge(size = 40.dp)
+                FlowVoiceLogoBadge(size = 34.dp)
                 Text(
                     text = "FlowVoice",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground
                 )
             }
-            StatusPill(
-                label = when {
-                    isBubbleRunning -> "Bubble active"
-                    allCoreReady -> "Ready"
-                    else -> "Setup"
-                },
-                active = isBubbleRunning || allCoreReady
-            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val active = isBubbleRunning || allCoreReady
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(
+                            color = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                            shape = CircleShape
+                        )
+                )
+                Text(
+                    text = when {
+                        isBubbleRunning -> "Pill active"
+                        allCoreReady -> "Ready"
+                        else -> "$readyCount/4 ready"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
-        // Editorial tagline
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "Speak naturally.\nSend without editing.",
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Text(
-                text = "${uiState.settings.sttModel.label} · ${uiState.settings.toneMode.label} tone${if (uiState.settings.smartPerAppTone) " · Auto per-app" else ""}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        // Error + 1-tap Retry banner (never loses a dropped recording!)
+        // Error + 1-tap retry banner
         AnimatedVisibility(visible = uiState.errorMessage != null) {
             uiState.errorMessage?.let { errorText ->
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
-                    shape = MaterialTheme.shapes.medium,
+                    shape = MaterialTheme.shapes.large,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 6.dp, end = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 6.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -242,7 +252,7 @@ fun HomeScreen(
                                         tint = MaterialTheme.colorScheme.onErrorContainer
                                     )
                                     Spacer(modifier = Modifier.size(4.dp))
-                                    Text("Retry audio", color = MaterialTheme.colorScheme.onErrorContainer)
+                                    Text("Retry", color = MaterialTheme.colorScheme.onErrorContainer)
                                 }
                                 TextButton(onClick = onDiscardPending) {
                                     Text("Discard", color = MaterialTheme.colorScheme.onErrorContainer)
@@ -254,130 +264,146 @@ fun HomeScreen(
             }
         }
 
-        // 4-metric editorial stats strip (mirrors Wispr Flow & Willow dashboards)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Open-space voice studio centerpiece (zero enclosing card clutter!)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 18.dp, bottom = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            StatTile(value = stats.words.toString(), label = "Words", modifier = Modifier.weight(1f))
-            StatTile(value = "${stats.minutesSaved}m", label = "Saved", modifier = Modifier.weight(1f))
-            StatTile(value = if (stats.avgWpm > 0) "${stats.avgWpm}" else "—", label = "WPM", modifier = Modifier.weight(1f))
-            StatTile(value = "${stats.streakDays}d", label = "Streak", modifier = Modifier.weight(1f))
-        }
-
-        // Tactile Voice Studio card with REAL mic RMS waveform + Cancel button
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (uiState.isRecording) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outlineVariant
+            val activeLang = when {
+                uiState.settings.isHinglish -> "Hinglish"
+                uiState.settings.languageCode.isBlank() -> "Auto"
+                else -> uiState.settings.languageCode.uppercase(Locale.US)
+            }
+            Text(
+                text = "${uiState.settings.sttModel.label} · ${uiState.settings.toneMode.label} · $activeLang",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+
+            VoiceWaveform(
+                isActive = uiState.isRecording,
+                isProcessing = uiState.isTranscribing,
+                amplitude = amplitude,
+                barCount = 13,
+                modifier = Modifier.height(56.dp)
+            )
+
+            val readoutText = when {
+                uiState.isTranscribing -> "Polishing…"
+                uiState.isRecording -> formatTimer(uiState.recordingSeconds)
+                else -> "Tap to speak"
+            }
+            Text(
+                text = readoutText,
+                style = if (uiState.isRecording) {
+                    MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum")
+                } else {
+                    MaterialTheme.typography.bodyLarge
+                },
+                color = if (uiState.isRecording) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                val activeLang = when {
-                    uiState.settings.isHinglish -> "Hinglish"
-                    uiState.settings.languageCode.isBlank() -> "Auto language"
-                    else -> uiState.settings.languageCode.uppercase(Locale.US)
-                }
-                Text(
-                    text = "${uiState.settings.toneMode.label} · $activeLang",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                VoiceWaveform(
-                    isActive = uiState.isRecording,
-                    isProcessing = uiState.isTranscribing,
-                    amplitude = amplitude,
-                    modifier = Modifier.height(44.dp)
-                )
-
-                val statusLabel = when {
-                    uiState.isTranscribing -> "Polishing your words…"
-                    uiState.isRecording -> formatTimer(uiState.recordingSeconds)
-                    else -> "Tap to dictate right here"
-                }
-                Text(
-                    text = statusLabel,
-                    style = if (uiState.isRecording) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.bodyMedium,
-                    color = if (uiState.isRecording) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    if (uiState.isRecording) {
-                        OutlinedButton(onClick = onCancelRecording) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.size(4.dp))
-                            Text("Cancel")
-                        }
-                    }
-
+                if (uiState.isRecording) {
                     Surface(
-                        onClick = handleRecordClick,
+                        onClick = onCancelRecording,
                         shape = CircleShape,
-                        color = if (uiState.isRecording) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                        contentColor = if (uiState.isRecording) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(68.dp),
-                        enabled = !uiState.isTranscribing
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(52.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            when {
-                                uiState.isTranscribing -> CircularProgressIndicator(
-                                    modifier = Modifier.size(26.dp),
-                                    strokeWidth = 2.5.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                uiState.isRecording -> Icon(
-                                    imageVector = Icons.Outlined.Stop,
-                                    contentDescription = "Stop recording",
-                                    modifier = Modifier.size(30.dp)
-                                )
-                                else -> Icon(
-                                    imageVector = Icons.Outlined.Mic,
-                                    contentDescription = "Start dictation",
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Cancel recording",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Iconic hardware-grade shutter button: obsidian ink idle → studio red active
+                Surface(
+                    onClick = handleRecordClick,
+                    shape = CircleShape,
+                    color = if (uiState.isRecording) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    contentColor = if (uiState.isRecording) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
+                    shadowElevation = if (uiState.isRecording) 8.dp else 2.dp,
+                    modifier = Modifier.size(76.dp),
+                    enabled = !uiState.isTranscribing
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        when {
+                            uiState.isTranscribing -> CircularProgressIndicator(
+                                modifier = Modifier.size(26.dp),
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            uiState.isRecording -> Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Stop recording",
+                                modifier = Modifier.size(34.dp)
+                            )
+                            else -> Icon(
+                                imageVector = Icons.Outlined.Mic,
+                                contentDescription = "Start dictation",
+                                modifier = Modifier.size(30.dp)
+                            )
                         }
                     }
                 }
             }
         }
 
+        // Single airy typographic stats strip (zero 4-box clutter)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StatColumn(value = stats.words.toString(), label = "words", modifier = Modifier.weight(1f))
+            VerticalDivider(modifier = Modifier.height(26.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            StatColumn(value = "${stats.minutesSaved}m", label = "saved", modifier = Modifier.weight(1f))
+            VerticalDivider(modifier = Modifier.height(26.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            StatColumn(value = if (stats.avgWpm > 0) "${stats.avgWpm}" else "—", label = "wpm", modifier = Modifier.weight(1f))
+            VerticalDivider(modifier = Modifier.height(26.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            StatColumn(value = "${stats.streakDays}d", label = "streak", modifier = Modifier.weight(1f))
+        }
+
         // Latest polished note
         uiState.latestTranscript?.let { transcript ->
-            SectionCard(title = "Latest note") {
-                Text(
-                    text = transcript.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            SectionCard(title = "Latest") {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 16.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = transcript.formatMeta(prefix = transcript.toneLabel),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = transcript.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(end = 10.dp)
                     )
-                    Row {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = transcript.formatMeta(prefix = transcript.toneLabel),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
                         IconButton(
                             onClick = {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -389,8 +415,9 @@ fun HomeScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Share,
-                                contentDescription = "Share latest note",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                contentDescription = "Share note",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(
@@ -401,8 +428,9 @@ fun HomeScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = "Copy latest note",
-                                tint = MaterialTheme.colorScheme.primary
+                                contentDescription = "Copy note",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -410,95 +438,194 @@ fun HomeScreen(
             }
         }
 
-        // Smart floating bubble control
-        SectionCard(title = "Smart bubble") {
-            Text(
-                text = uiState.settings.bubbleMode.description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BubbleMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = uiState.settings.bubbleMode == mode,
-                        onClick = { onBubbleModeChange(mode) },
-                        label = { Text(mode.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+        // Floating pill control — clean native segmented control
+        SectionCard(
+            title = "Floating pill",
+            footer = "Automatically glides above your keyboard. Long-press inside any text box to rewrite text."
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    BubbleMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = uiState.settings.bubbleMode == mode,
+                            onClick = { onBubbleModeChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = BubbleMode.entries.size
+                            ),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = MaterialTheme.colorScheme.primary,
+                                activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                inactiveContentColor = MaterialTheme.colorScheme.onSurface
+                            )
+                        ) {
+                            Text(mode.label, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+
+                if (isBubbleRunning) {
+                    OutlinedButton(
+                        onClick = handleBubbleToggle,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Text("Turn off floating pill")
+                    }
+                } else {
+                    Button(
+                        onClick = handleBubbleToggle,
+                        shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Layers,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
                         )
-                    )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Enable floating pill")
+                    }
                 }
             }
-            if (isBubbleRunning) {
-                OutlinedButton(
-                    onClick = handleBubbleToggle,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Turn off Smart Bubble")
-                }
-            } else {
-                Button(
-                    onClick = handleBubbleToggle,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Layers,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text("Enable Smart Bubble")
-                }
-            }
-            Text(
-                text = "Tap bubble to dictate · Long-press inside any text box for Command Mode (e.g. \"make it shorter\" or \"translate to Hindi\").",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
 
+        // Compact grouped setup checklist (only shown when incomplete)
         if (!allCoreReady) {
-            SectionCard(title = "Finish setup") {
-                ChecklistRow(
-                    icon = if (uiState.hasApiKey) Icons.Outlined.CheckCircle else Icons.Outlined.Key,
+            SectionCard(title = "Setup · $readyCount of 4") {
+                SetupRow(
+                    icon = Icons.Outlined.Key,
                     title = "Groq API key",
-                    subtitle = if (uiState.hasApiKey) "Connected" else "Paste your gsk_ key in Studio",
-                    completed = uiState.hasApiKey,
-                    actionLabel = if (!uiState.hasApiKey) "Add" else null,
-                    onAction = if (!uiState.hasApiKey) onOpenSettings else null
+                    subtitle = if (uiState.hasApiKey) "Connected" else "Paste key in Studio",
+                    done = uiState.hasApiKey,
+                    onClick = onOpenSettings
                 )
-                ChecklistRow(
-                    icon = if (hasMicPermission) Icons.Outlined.CheckCircle else Icons.Outlined.Mic,
+                GroupDivider()
+                SetupRow(
+                    icon = Icons.Outlined.Mic,
                     title = "Microphone",
-                    subtitle = if (hasMicPermission) "Allowed" else "Needed to hear you speak",
-                    completed = hasMicPermission,
-                    actionLabel = if (!hasMicPermission) "Allow" else null,
-                    onAction = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                    subtitle = if (hasMicPermission) "Allowed" else "Tap to allow voice input",
+                    done = hasMicPermission,
+                    onClick = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
                 )
-                ChecklistRow(
-                    icon = if (hasOverlayPermission) Icons.Outlined.CheckCircle else Icons.Outlined.Layers,
-                    title = "Floating bubble overlay",
-                    subtitle = if (hasOverlayPermission) "Allowed" else "Display over apps when typing",
-                    completed = hasOverlayPermission,
-                    actionLabel = if (!hasOverlayPermission) "Allow" else null,
-                    onAction = { PermissionHelper.openOverlaySettings(context) }
+                GroupDivider()
+                SetupRow(
+                    icon = Icons.Outlined.Layers,
+                    title = "Display over apps",
+                    subtitle = if (hasOverlayPermission) "Allowed" else "Lets the pill float above apps",
+                    done = hasOverlayPermission,
+                    onClick = { PermissionHelper.openOverlaySettings(context) }
                 )
-                ChecklistRow(
-                    icon = if (isAccessibilityOn) Icons.Outlined.CheckCircle else Icons.Outlined.AccessibilityNew,
-                    title = "Smart focus, app tone & auto-paste",
-                    subtitle = if (isAccessibilityOn) "Enabled" else "Auto-hides bubble & types at cursor",
-                    completed = isAccessibilityOn,
-                    actionLabel = if (!isAccessibilityOn) "Enable" else null,
-                    onAction = { PermissionHelper.openAccessibilitySettings(context) }
+                GroupDivider()
+                SetupRow(
+                    icon = Icons.Outlined.AccessibilityNew,
+                    title = "Auto-insert & keyboard dodge",
+                    subtitle = if (isAccessibilityOn) "Enabled" else "Types at cursor & stays above keyboard",
+                    done = isAccessibilityOn,
+                    onClick = { PermissionHelper.openAccessibilitySettings(context) }
                 )
             }
         }
     }
+}
+
+@Composable
+private fun StatColumn(value: String, label: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum"
+            ),
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun SetupRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    done: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !done, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(
+                    if (done) MaterialTheme.colorScheme.secondaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (done) Icons.Outlined.Check else icon,
+                contentDescription = null,
+                tint = if (done) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (!done) {
+            Icon(
+                imageVector = Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 60.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant
+    )
 }
 
 private data class FlowStats(
@@ -518,7 +645,6 @@ private fun computeStats(history: List<Transcript>): FlowStats {
     val timedSeconds = timed.sumOf { it.durationSeconds ?: 0.0 }
     val avgWpm = if (timedSeconds > 0.0) ((timedWords / timedSeconds) * 60.0).roundToInt() else 0
 
-    // Compute consecutive day streak ending today (or yesterday if no dictation yet today).
     val dayKeys = history.map { millisToDayKey(it.createdAtMillis) }.toSortedSet(compareByDescending { it })
     val today = millisToDayKey(System.currentTimeMillis())
     val cal = Calendar.getInstance()
@@ -537,111 +663,6 @@ private fun computeStats(history: List<Transcript>): FlowStats {
 private fun millisToDayKey(millis: Long): Int {
     val c = Calendar.getInstance().apply { timeInMillis = millis }
     return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR)
-}
-
-@Composable
-private fun StatusPill(label: String, active: Boolean) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .background(
-                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        shape = CircleShape
-                    )
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun StatTile(value: String, label: String, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun ChecklistRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    completed: Boolean,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .semantics(mergeDescendants = true) {},
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction) {
-                Text(actionLabel)
-            }
-        }
-    }
 }
 
 private fun formatTimer(totalSeconds: Int): String =
