@@ -1,0 +1,110 @@
+package com.flowvoice.app.data.remote
+
+import com.flowvoice.app.domain.model.DictationSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class SttResponse(
+    val text: String,
+    val language: String?,
+    val durationSeconds: Double?
+)
+
+/**
+ * Minimal client for Groq Speech-to-Text (`POST https://api.groq.com/openai/v1/audio/transcriptions`).
+ * Uses `whisper-large-v3-turbo` with `verbose_json` so text, detected language, and duration
+ * come back in one fast response. API key is sent strictly via Authorization header over HTTPS.
+ */
+@Singleton
+class GroqSttClient @Inject constructor(
+    private val httpClient: OkHttpClient
+) {
+    suspend fun transcribe(
+        audioFile: File,
+        apiKey: String,
+        settings: DictationSettings
+    ): Result<SttResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmedKey = apiKey.trim()
+            require(trimmedKey.isNotEmpty()) { "Add your Groq API key in Settings first." }
+            require(audioFile.exists() && audioFile.length() > 0L) { "Audio file is missing." }
+
+            val bodyBuilder = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("model", MODEL_ID)
+                .addFormDataPart("response_format", "verbose_json")
+                .addFormDataPart("temperature", "0")
+
+            val language = settings.languageCode.trim()
+            if (language.isNotEmpty()) {
+                bodyBuilder.addFormDataPart("language", language)
+            }
+
+            settings.buildWhisperPrompt()?.let { prompt ->
+                bodyBuilder.addFormDataPart("prompt", prompt)
+            }
+
+            bodyBuilder.addFormDataPart(
+                name = "file",
+                filename = audioFile.name,
+                body = audioFile.asRequestBody(WAV_MEDIA_TYPE)
+            )
+
+            val request = Request.Builder()
+                .url(STT_ENDPOINT)
+                .header("Authorization", "Bearer $trimmedKey")
+                .post(bodyBuilder.build())
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException(friendlyHttpError(response.code))
+                }
+                val rawJson = response.body?.string()
+                    ?: throw IOException("Empty response from Groq STT.")
+                parseResponse(rawJson)
+            }
+        }
+    }
+
+    private fun parseResponse(rawJson: String): SttResponse {
+        val json = runCatching { JSONObject(rawJson) }
+            .getOrElse { throw IOException("Unexpected response from Groq STT.") }
+        val text = json.optString("text", "").trim()
+        val language = json.optString("language", "").ifBlank { null }
+        val duration = if (json.has("duration") && !json.isNull("duration")) {
+            json.optDouble("duration")
+        } else {
+            null
+        }
+        return SttResponse(
+            text = text,
+            language = language,
+            durationSeconds = duration
+        )
+    }
+
+    private fun friendlyHttpError(code: Int): String = when (code) {
+        401, 403 -> "Invalid or unauthorized Groq API key. Check it in Settings."
+        413 -> "Audio clip is too large (max 25 MB on free tier). Try a shorter recording."
+        429 -> "Groq rate limit reached. Please wait a moment and try again."
+        in 500..599 -> "Groq STT service is temporarily unavailable. Try again soon."
+        else -> "Transcription failed (HTTP $code). Please try again."
+    }
+
+    private companion object {
+        const val STT_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
+        const val MODEL_ID = "whisper-large-v3-turbo"
+        val WAV_MEDIA_TYPE = "audio/wav".toMediaType()
+    }
+}

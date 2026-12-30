@@ -1,0 +1,27 @@
+# Built application files
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+bin/
+gen/
+out/
+build/
+.gradle/
+.kotlin/
+.cxx/
+
+# Local machine config & debug API keys (NEVER commit)
+local.properties
+
+# Keystores & signing secrets (NEVER commit)
+*.jks
+*.keystore
+keystore.properties
+
+# IDE files
+.idea/
+*.iml
+.DS_Store
+captures/

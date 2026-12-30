@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">FlowVoice</string>
+    <string name="accessibility_service_label">FlowVoice Auto-Paste</string>
+    <string name="accessibility_service_description">Inserts your voice transcripts into whichever text field you select when you tap the FlowVoice floating mic bubble. FlowVoice does not read passwords or track keystrokes.</string>
+</resources>
