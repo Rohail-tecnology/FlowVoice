@@ -11,6 +11,7 @@ Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. FlowVoice clea
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-1F883D?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Compose%20%26%20M3-18181B?style=flat-square" alt="Kotlin Jetpack Compose" />
   <img src="https://img.shields.io/badge/APK-1.65%20MB%20R8-FF3B30?style=flat-square" alt="1.65 MB R8 APK" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0969DA?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
@@ -192,4 +193,4 @@ app/src/
 
 ---
 
-<sub>Built by <a href="https://github.com/Rohail-tecnology">Rohail</a>. Source repository is published for showcase & testing; no open-source license is granted yet.</sub>
+<sub>Built by <a href="https://github.com/Rohail-tecnology">Rohail</a> · Released under the <a href="LICENSE">MIT License</a>.</sub>
