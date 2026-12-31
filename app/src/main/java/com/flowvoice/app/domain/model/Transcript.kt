@@ -90,6 +90,7 @@ enum class ToneMode(
     CLEAN("clean", "Clean", "Removes fillers, fixes self-corrections & punctuation"),
     CASUAL("casual", "Casual", "Natural, friendly tone for WhatsApp & chat"),
     PROFESSIONAL("professional", "Work", "Polished clarity for emails & work"),
+    PROMPT("prompt", "Prompt", "Structured, crisp prompts for AI assistants & coding"),
     CUSTOM("custom", "Custom", "Runs your own AI formatting instruction");
 
     companion object {
@@ -134,6 +135,8 @@ enum class BubbleMode(
 /**
  * Pure-Kotlin per-app context resolver supplying both the active [ToneMode] and
  * app-specific formatting guidance to the AI polisher.
+ * Supports optional `windowTitle` so web apps / PWAs inside Chrome (e.g. Antigravity,
+ * ChatGPT, Claude, Gemini) switch to Prompt mode automatically without scraping page content.
  */
 object AppToneResolver {
     private val casualSegments = setOf(
@@ -155,45 +158,95 @@ object AppToneResolver {
     private val docsSegments = setOf("docs", "notion", "obsidian", "evernote", "onenote")
     private val docsExact = setOf("com.google.android.keep")
     private val socialProSegments = setOf("linkedin")
+    private val browserSegments = setOf(
+        "chrome", "brave", "firefox", "opera", "sbrowser", "edge", "emmx", "vivaldi", "duckduckgo", "webview"
+    )
     private val aiPromptExact = setOf(
         "com.openai.chatgpt",
         "com.anthropic.claude",
         "com.google.android.apps.bard",
-        "ai.perplexity.app.android"
+        "com.google.android.apps.antigravity",
+        "com.google.antigravity",
+        "ai.perplexity.app.android",
+        "ai.x.grok",
+        "com.deepseek.chat",
+        "com.quora.poe",
+        "com.microsoft.copilot",
+        "com.replit.app"
     )
-    private val aiPromptSegments = setOf("chatgpt", "claude", "perplexity")
+    private val aiPromptSegments = setOf(
+        "antigravity", "chatgpt", "claude", "perplexity", "deepseek",
+        "grok", "copilot", "cursor", "windsurf", "poe", "replit"
+    )
+    private val aiTitleKeywords = listOf(
+        "antigravity", "anti-gravity", "chatgpt", "claude", "gemini",
+        "perplexity", "deepseek", "grok", "copilot", "cursor", "ai studio"
+    )
+    private val emailTitleKeywords = listOf("gmail", "outlook", "proton mail", "inbox", "compose")
+    private val chatTitleKeywords = listOf("whatsapp", "telegram", "instagram", "messages")
 
     private fun segmentsOf(packageName: String): Set<String> =
         packageName.lowercase(Locale.US).split('.').filter { it.isNotEmpty() }.toSet()
 
+    private fun isBrowserPackage(segs: Set<String>): Boolean =
+        segs.any { it in browserSegments }
+
+    private fun isAiApp(pkg: String, segs: Set<String>, windowTitle: String?): Boolean {
+        if (pkg in aiPromptExact || segs.any { it in aiPromptSegments }) return true
+        if (!windowTitle.isNullOrBlank()) {
+            val title = windowTitle.lowercase(Locale.US)
+            if (aiTitleKeywords.any { it in title }) return true
+        }
+        return false
+    }
+
     fun resolveTone(
         packageName: String?,
         defaultTone: ToneMode,
-        smartPerAppEnabled: Boolean
+        smartPerAppEnabled: Boolean,
+        windowTitle: String? = null
     ): ToneMode {
-        if (!smartPerAppEnabled || packageName.isNullOrBlank()) return defaultTone
-        val pkg = packageName.lowercase(Locale.US)
-        val segs = segmentsOf(pkg)
+        if (!smartPerAppEnabled) return defaultTone
+        val pkg = packageName.orEmpty().lowercase(Locale.US)
+        val segs = if (pkg.isNotEmpty()) segmentsOf(pkg) else emptySet()
+        val title = windowTitle?.lowercase(Locale.US).orEmpty()
+
         return when {
+            isAiApp(pkg, segs, windowTitle) -> ToneMode.PROMPT
             segs.any { it in casualSegments } -> ToneMode.CASUAL
             pkg in workEmailExact ||
                 segs.any { it in workEmailSegments || it in workChatSegments || it in socialProSegments } ->
                 ToneMode.PROFESSIONAL
+            isBrowserPackage(segs) && title.isNotEmpty() -> when {
+                emailTitleKeywords.any { it in title } -> ToneMode.PROFESSIONAL
+                chatTitleKeywords.any { it in title } -> ToneMode.CASUAL
+                else -> defaultTone
+            }
+            pkg.isEmpty() -> defaultTone
             else -> defaultTone
         }
     }
 
     /** Returns concise app-specific formatting rules for the LLM polisher. */
-    fun appWritingProfile(packageName: String?, smartPerAppEnabled: Boolean): String? {
-        if (!smartPerAppEnabled || packageName.isNullOrBlank()) return null
-        val pkg = packageName.lowercase(Locale.US)
-        val segs = segmentsOf(pkg)
+    fun appWritingProfile(
+        packageName: String?,
+        smartPerAppEnabled: Boolean,
+        windowTitle: String? = null
+    ): String? {
+        if (!smartPerAppEnabled) return null
+        val pkg = packageName.orEmpty().lowercase(Locale.US)
+        val segs = if (pkg.isNotEmpty()) segmentsOf(pkg) else emptySet()
+        val title = windowTitle?.lowercase(Locale.US).orEmpty()
         return when {
-            segs.any { it in setOf("whatsapp", "telegram", "signal", "messenger", "messaging", "mms", "sms") } ->
+            isAiApp(pkg, segs, windowTitle) ->
+                "AI assistant / coding prompt box (e.g. Antigravity, ChatGPT, Claude): make the prompt crystal clear, direct, and well-structured; preserve exact product/code names (like 'Antigravity', never 'anti-gravity'), file paths, and numbered requirements; remove redundant phrasing."
+            segs.any { it in setOf("whatsapp", "telegram", "signal", "messenger", "messaging", "mms", "sms") } ||
+                (isBrowserPackage(segs) && chatTitleKeywords.any { it in title }) ->
                 "Messaging chat (WhatsApp/SMS): keep it natural, warm, and concise; avoid stiff email sign-offs or overly formal phrasing. Still format spoken lists clearly with 1./2./3. or '- '."
             segs.any { it in setOf("instagram", "snapchat", "threads", "twitter") } ->
                 "Social/DM app: punchy, conversational, natural phrasing. Still format spoken lists clearly with 1./2./3. or '- '."
-            pkg in workEmailExact || segs.any { it in workEmailSegments } ->
+            pkg in workEmailExact || segs.any { it in workEmailSegments } ||
+                (isBrowserPackage(segs) && emailTitleKeywords.any { it in title }) ->
                 "Email app: clear paragraphs, polished grammar, proper capitalization and punctuation; break greeting/body/sign-off onto separate lines when spoken, and format spoken lists cleanly."
             segs.any { it in workChatSegments } ->
                 "Team work chat (Slack/Teams): crisp, direct, scannable; format multi-item updates cleanly as numbered or bulleted lists."
@@ -201,19 +254,18 @@ object AppToneResolver {
                 "LinkedIn: articulate, engaging, professional tone with clean paragraph breaks and lists when spoken."
             pkg in docsExact || segs.any { it in docsSegments } ->
                 "Notes/Docs app: clean structured prose; format spoken enumerations as clean bullet or numbered lists."
-            pkg in aiPromptExact || segs.any { it in aiPromptSegments } ->
-                "AI assistant prompt box: preserve exact technical intent, structure multi-part requests clearly, and keep domain terms verbatim."
             else -> null
         }
     }
 
-    fun shortAppLabel(packageName: String?): String? {
-        if (packageName.isNullOrBlank()) return null
-        val pkg = packageName.lowercase(Locale.US)
-        val segs = segmentsOf(pkg)
+    fun shortAppLabel(packageName: String?, windowTitle: String? = null): String? {
+        val pkg = packageName.orEmpty().lowercase(Locale.US)
+        val segs = if (pkg.isNotEmpty()) segmentsOf(pkg) else emptySet()
+        val title = windowTitle?.lowercase(Locale.US).orEmpty()
         return when {
-            "whatsapp" in segs -> "WhatsApp"
-            pkg == "com.google.android.gm" || "gmail" in segs -> "Gmail"
+            "antigravity" in segs || "antigravity" in title || "anti-gravity" in title -> "Antigravity"
+            "whatsapp" in segs || "whatsapp" in title -> "WhatsApp"
+            pkg == "com.google.android.gm" || "gmail" in segs || "gmail" in title -> "Gmail"
             "telegram" in segs -> "Telegram"
             "instagram" in segs -> "Instagram"
             "slack" in segs -> "Slack"
@@ -225,10 +277,14 @@ object AppToneResolver {
             "notion" in segs -> "Notion"
             "docs" in segs -> "Docs"
             "teams" in segs -> "Teams"
-            pkg == "com.openai.chatgpt" || "chatgpt" in segs -> "ChatGPT"
-            "claude" in segs -> "Claude"
-            pkg == "com.google.android.apps.bard" -> "Gemini"
-            "perplexity" in segs -> "Perplexity"
+            pkg == "com.openai.chatgpt" || "chatgpt" in segs || "chatgpt" in title -> "ChatGPT"
+            "claude" in segs || "claude" in title -> "Claude"
+            pkg == "com.google.android.apps.bard" || "gemini" in title -> "Gemini"
+            "perplexity" in segs || "perplexity" in title -> "Perplexity"
+            "deepseek" in segs || "deepseek" in title -> "DeepSeek"
+            "grok" in segs || "grok" in title -> "Grok"
+            "copilot" in segs || "copilot" in title -> "Copilot"
+            "cursor" in segs -> "Cursor"
             segs.any { it in setOf("messaging", "mms", "sms") } -> "Messages"
             else -> null
         }

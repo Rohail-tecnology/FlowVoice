@@ -334,7 +334,7 @@ fun HistoryScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf(ToneMode.CLEAN, ToneMode.CASUAL, ToneMode.PROFESSIONAL, ToneMode.CUSTOM).forEach { mode ->
+                    listOf(ToneMode.CLEAN, ToneMode.CASUAL, ToneMode.PROFESSIONAL, ToneMode.PROMPT, ToneMode.CUSTOM).forEach { mode ->
                         FilterChip(
                             selected = false,
                             onClick = {

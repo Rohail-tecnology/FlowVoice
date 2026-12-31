@@ -265,23 +265,128 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun readEditableText(maxChars: Int): String? {
-        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return null
+    private fun findFocusedOrFallbackEditable(): AccessibilityNodeInfo? {
+        val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (focused != null) {
+            val refreshed = runCatching { focused.refresh() }.getOrDefault(false)
+            if (refreshed && isEditableNonSensitive(focused)) {
+                return focused
+            }
+            focused.recycleCompat()
+        }
+        // Fallback for Chrome / WebView / Compose fields where FOCUS_INPUT transiently returns null
+        // when no text is actively highlighted.
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        var found: AccessibilityNodeInfo? = null
+        while (queue.isNotEmpty() && visited < MAX_FALLBACK_SCAN_NODES) {
+            val current = queue.removeFirst()
+            visited++
+            val isTarget = runCatching { current.isEditable && current.isFocused }.getOrDefault(false) &&
+                isEditableNonSensitive(current)
+            if (isTarget) {
+                found = current
+                break
+            }
+            val childCount = runCatching { current.childCount }.getOrDefault(0).coerceAtMost(24)
+            for (i in 0 until childCount) {
+                runCatching { current.getChild(i) }.getOrNull()?.let { queue.add(it) }
+            }
+            current.recycleCompat()
+        }
+        while (queue.isNotEmpty()) {
+            queue.removeFirst().recycleCompat()
+        }
+        return found
+    }
+
+    private fun readWindowTitleFor(targetWindowId: Int?): String? {
+        val windowList = runCatching { windows }.getOrNull() ?: return null
+        var title: String? = null
+        try {
+            for (win in windowList) {
+                val matches = if (targetWindowId != null) {
+                    win.id == targetWindowId
+                } else {
+                    win.isActive && win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+                }
+                if (matches && win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    title = win.title?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    if (title != null) break
+                }
+            }
+        } finally {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                windowList.forEach { @Suppress("DEPRECATION") runCatching { it.recycle() } }
+            }
+        }
+        return title
+    }
+
+    private fun captureSessionContextNode(commandMode: Boolean): SessionContext {
+        val node = findFocusedOrFallbackEditable()
+        if (node == null) {
+            val fallbackPkg = _activePackageName.value
+            return SessionContext(
+                snapshot = null,
+                commandTarget = null,
+                beforeCursor = null,
+                activePackage = fallbackPkg,
+                windowTitle = readWindowTitleFor(null)
+            )
+        }
         return try {
-            val refreshed = runCatching { node.refresh() }.getOrDefault(false)
-            if (!refreshed || !isEditableNonSensitive(node)) return null
-            extractRealText(node)
-                .takeIf { it.isNotBlank() && it.length <= maxChars }
+            val winId = node.windowId
+            val pkg = node.packageName?.toString()?.takeIf { it.isNotBlank() && !isImeOrSystemChrome(it) }
+                ?: _activePackageName.value
+            val title = readWindowTitleFor(winId)
+            val real = extractRealText(node)
+            val commandTarget = if (commandMode && real.isNotBlank() && real.length <= MAX_COMMAND_READ_CHARS) {
+                val rawStart = node.textSelectionStart
+                val rawEnd = node.textSelectionEnd
+                if (rawStart >= 0 && rawEnd >= 0 && rawStart != rawEnd) {
+                    val lo = minOf(rawStart, rawEnd).coerceIn(0, real.length)
+                    val hi = maxOf(rawStart, rawEnd).coerceIn(lo, real.length)
+                    val selected = real.substring(lo, hi)
+                    if (selected.isNotBlank()) CommandTarget(selected, lo, hi)
+                    else CommandTarget(real, null, null)
+                } else {
+                    CommandTarget(real, null, null)
+                }
+            } else {
+                null
+            }
+            val beforeCursor = if (!commandMode && real.isNotBlank()) {
+                extractBeforeCursor(node, real, MAX_CLAUSE_CONTEXT_CHARS)
+            } else {
+                null
+            }
+            SessionContext(
+                snapshot = TargetFieldSnapshot(windowId = winId, packageName = node.packageName?.toString()),
+                commandTarget = commandTarget,
+                beforeCursor = beforeCursor,
+                activePackage = pkg,
+                windowTitle = title
+            )
+        } finally {
+            node.recycleCompat()
+        }
+    }
+
+    private fun readEditableText(maxChars: Int): String? {
+        val node = findFocusedOrFallbackEditable() ?: return null
+        return try {
+            extractRealText(node).takeIf { it.isNotBlank() && it.length <= maxChars }
         } finally {
             node.recycleCompat()
         }
     }
 
     private fun readCommandTargetNode(maxChars: Int): CommandTarget? {
-        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return null
+        val node = findFocusedOrFallbackEditable() ?: return null
         return try {
-            val refreshed = runCatching { node.refresh() }.getOrDefault(false)
-            if (!refreshed || !isEditableNonSensitive(node)) return null
             val real = extractRealText(node)
             if (real.isBlank() || real.length > maxChars) return null
             val rawStart = node.textSelectionStart
@@ -301,35 +406,37 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun readBeforeCursor(maxChars: Int): String? {
-        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return null
+        val node = findFocusedOrFallbackEditable() ?: return null
         return try {
-            val refreshed = runCatching { node.refresh() }.getOrDefault(false)
-            if (!refreshed || !isEditableNonSensitive(node)) return null
             val real = extractRealText(node)
             if (real.isBlank()) return null
-            val rawStart = node.textSelectionStart
-            val rawEnd = node.textSelectionEnd
-            val endIdx = when {
-                rawStart < 0 && rawEnd < 0 -> real.length
-                rawStart < 0 -> rawEnd.coerceIn(0, real.length)
-                rawEnd < 0 -> rawStart.coerceIn(0, real.length)
-                else -> minOf(rawStart, rawEnd).coerceIn(0, real.length)
-            }
-            val before = real.substring(0, endIdx).trimEnd()
-            if (before.isEmpty()) return null
-
-            // Do not send prior completed sentences into <before_cursor> — prevents LLM echoing.
-            val lastChar = before.last()
-            if (lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == '\n') {
-                return null
-            }
-
-            val clauseStart = lastSentenceBoundaryIndex(before)
-            val clause = before.substring(clauseStart).trimStart()
-            clause.takeLast(minOf(maxChars, MAX_CLAUSE_CONTEXT_CHARS)).takeIf { it.isNotBlank() }
+            extractBeforeCursor(node, real, maxChars)
         } finally {
             node.recycleCompat()
         }
+    }
+
+    private fun extractBeforeCursor(node: AccessibilityNodeInfo, real: String, maxChars: Int): String? {
+        val rawStart = node.textSelectionStart
+        val rawEnd = node.textSelectionEnd
+        val endIdx = when {
+            rawStart < 0 && rawEnd < 0 -> real.length
+            rawStart < 0 -> rawEnd.coerceIn(0, real.length)
+            rawEnd < 0 -> rawStart.coerceIn(0, real.length)
+            else -> minOf(rawStart, rawEnd).coerceIn(0, real.length)
+        }
+        val before = real.substring(0, endIdx).trimEnd()
+        if (before.isEmpty()) return null
+
+        // Do not send prior completed sentences into <before_cursor> — prevents LLM echoing.
+        val lastChar = before.last()
+        if (lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == '\n') {
+            return null
+        }
+
+        val clauseStart = lastSentenceBoundaryIndex(before)
+        val clause = before.substring(clauseStart).trimStart()
+        return clause.takeLast(minOf(maxChars, MAX_CLAUSE_CONTEXT_CHARS)).takeIf { it.isNotBlank() }
     }
 
     private fun lastSentenceBoundaryIndex(text: String): Int {
@@ -349,11 +456,8 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         previousText: String,
         expectedTarget: TargetFieldSnapshot?
     ): Boolean {
-        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
-            ?: return false
+        val node = findFocusedOrFallbackEditable() ?: return false
         try {
-            val refreshed = runCatching { node.refresh() }.getOrDefault(false)
-            if (!refreshed || !isEditableNonSensitive(node)) return false
             if (expectedTarget != null) {
                 val currentPkg = node.packageName?.toString()
                 if (node.windowId != expectedTarget.windowId ||
@@ -388,12 +492,9 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         replaceRange: IntRange? = null
     ): WriteOutcome {
         if (text.isEmpty()) return WriteOutcome(WriteResult.FAILED, null)
-        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        val node = findFocusedOrFallbackEditable()
             ?: return WriteOutcome(WriteResult.FAILED, null)
         try {
-            val refreshed = runCatching { node.refresh() }.getOrDefault(false)
-            if (!refreshed || !isEditableNonSensitive(node)) return WriteOutcome(WriteResult.FAILED, null)
-
             // Prevent cross-app TOCTOU paste or destructive Command Mode overwrite if focus moved.
             if (expectedTarget != null) {
                 val currentPkg = node.packageName?.toString()
@@ -455,8 +556,17 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                 return WriteOutcome(WriteResult.INSERTED, previousText = existing)
             }
 
-            // Fallback for WebViews / custom editors that reject ACTION_SET_TEXT.
-            if (replaceAll && existing.isNotEmpty()) {
+            // Fallback for WebViews / Chrome / custom editors that reject ACTION_SET_TEXT.
+            if (replaceRange != null && replaceRange.first >= 0 && replaceRange.last < existing.length) {
+                val selRangeArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, replaceRange.first)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, replaceRange.last + 1)
+                }
+                val selectedSpan = runCatching {
+                    node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selRangeArgs)
+                }.getOrDefault(false)
+                if (!selectedSpan) return WriteOutcome(WriteResult.FAILED, null)
+            } else if (replaceAll && existing.isNotEmpty()) {
                 val selectAllArgs = Bundle().apply {
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existing.length)
@@ -524,10 +634,19 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         val selEnd: Int?
     )
 
+    data class SessionContext(
+        val snapshot: TargetFieldSnapshot?,
+        val commandTarget: CommandTarget?,
+        val beforeCursor: String?,
+        val activePackage: String?,
+        val windowTitle: String?
+    )
+
     companion object {
         private const val CLIPBOARD_RESTORE_DELAY_MS = 800L
         private const val MAX_CLAUSE_CONTEXT_CHARS = 80
         private const val MAX_COMMAND_READ_CHARS = 12_000
+        private const val MAX_FALLBACK_SCAN_NODES = 60
         private const val COMPAT_HINT_TEXT_KEY =
             "androidx.view.accessibility.AccessibilityNodeInfoCompat.HINT_TEXT_KEY"
         private val SENSITIVE_FIELD_REGEX = Regex(
@@ -566,6 +685,10 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
 
         private val _keyboardTopPx = MutableStateFlow<Int?>(null)
         val keyboardTopPx: StateFlow<Int?> = _keyboardTopPx.asStateFlow()
+
+        fun captureSessionContext(commandMode: Boolean): SessionContext =
+            instance?.captureSessionContextNode(commandMode)
+                ?: SessionContext(null, null, null, _activePackageName.value, null)
 
         fun captureTargetSnapshot(): TargetFieldSnapshot? = instance?.captureTarget()
 

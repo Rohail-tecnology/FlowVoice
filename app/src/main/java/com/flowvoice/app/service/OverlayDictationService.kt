@@ -132,6 +132,7 @@ class OverlayDictationService : Service() {
     private var pendingTargetSnapshot: TargetFieldSnapshot? = null
     private var pendingBeforeCursor: String? = null
     private var pendingActivePackage: String? = null
+    private var pendingWindowTitle: String? = null
     private var pendingRetry: PendingRetryUpload? = null
     private var pendingUndo: PendingUndo? = null
     private var isCommandRecording = false
@@ -153,6 +154,7 @@ class OverlayDictationService : Service() {
         val audioFile: File,
         val settings: DictationSettings,
         val activePackage: String?,
+        val windowTitle: String?,
         val beforeCursor: String?,
         val expectedTarget: TargetFieldSnapshot?
     )
@@ -979,6 +981,7 @@ class OverlayDictationService : Service() {
             audioFile = upload.audioFile,
             settings = upload.settings,
             activePackage = upload.activePackage,
+            activeWindowTitle = upload.windowTitle,
             textBeforeCursor = upload.beforeCursor,
             retainOnFailure = true
         )
@@ -1047,9 +1050,8 @@ class OverlayDictationService : Service() {
 
     private fun beginRecordingSession(commandMode: Boolean) {
         if (pillState != PillState.IDLE) return
-        val targetSnapshot = FlowVoiceAccessibilityService.captureTargetSnapshot()
-        val commandTarget = if (commandMode) FlowVoiceAccessibilityService.readCommandTarget() else null
-        val beforeCursor = if (!commandMode) FlowVoiceAccessibilityService.readCursorContext() else null
+        val sessionCtx = FlowVoiceAccessibilityService.captureSessionContext(commandMode)
+        val commandTarget = sessionCtx.commandTarget
 
         isCommandRecording = commandMode && commandTarget != null
         commandExistingText = commandTarget?.text
@@ -1058,13 +1060,18 @@ class OverlayDictationService : Service() {
         } else {
             null
         }
-        pendingTargetSnapshot = targetSnapshot
-        pendingBeforeCursor = beforeCursor
-        pendingActivePackage = targetSnapshot?.packageName?.takeIf { it.isNotBlank() }
-            ?: FlowVoiceAccessibilityService.activePackageName.value
+        pendingTargetSnapshot = sessionCtx.snapshot
+        pendingBeforeCursor = sessionCtx.beforeCursor
+        pendingActivePackage = sessionCtx.activePackage
+        pendingWindowTitle = sessionCtx.windowTitle
 
         val settings = secureKeyStore.loadSettings()
-        val tone = AppToneResolver.resolveTone(pendingActivePackage, settings.toneMode, settings.smartPerAppTone)
+        val tone = AppToneResolver.resolveTone(
+            packageName = pendingActivePackage,
+            defaultTone = settings.toneMode,
+            smartPerAppEnabled = settings.smartPerAppTone,
+            windowTitle = pendingWindowTitle
+        )
         val tag = when {
             isCommandRecording && commandReplaceRange != null -> "Edit sel"
             isCommandRecording -> "Cmd"
@@ -1127,6 +1134,7 @@ class OverlayDictationService : Service() {
                         pendingTargetSnapshot = null
                         pendingBeforeCursor = null
                         pendingActivePackage = null
+                        pendingWindowTitle = null
                         showFeedbackPill(shortErrorLabel(error.message, fallback = "Mic busy"), isSuccess = false)
                     }
             }
@@ -1151,12 +1159,14 @@ class OverlayDictationService : Service() {
         val expectedTarget = pendingTargetSnapshot
         val beforeCursor = pendingBeforeCursor
         val activePkg = pendingActivePackage
+        val windowTitle = pendingWindowTitle
         isCommandRecording = false
         commandExistingText = null
         commandReplaceRange = null
         pendingTargetSnapshot = null
         pendingBeforeCursor = null
         pendingActivePackage = null
+        pendingWindowTitle = null
 
         pillState = PillState.TRANSCRIBING
         val statusLabel = if (runningCommand) "Editing" else "Polishing"
@@ -1212,6 +1222,7 @@ class OverlayDictationService : Service() {
                         audioFile = audioFile,
                         settings = settings,
                         activePackage = activePkg,
+                        windowTitle = windowTitle,
                         beforeCursor = beforeCursor,
                         expectedTarget = expectedTarget
                     )

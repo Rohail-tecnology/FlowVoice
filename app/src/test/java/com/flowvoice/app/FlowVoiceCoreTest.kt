@@ -1,6 +1,7 @@
 package com.flowvoice.app
 
 import com.flowvoice.app.data.remote.GroqTextCleanupClient
+import com.flowvoice.app.data.remote.SttHallucinationGuard
 import com.flowvoice.app.domain.model.AppToneResolver
 import com.flowvoice.app.domain.model.DictionaryLearner
 import com.flowvoice.app.domain.model.DictationSettings
@@ -23,9 +24,59 @@ class FlowVoiceCoreTest {
         assertEquals(ToneMode.PROFESSIONAL, AppToneResolver.resolveTone("me.proton.android.mail", ToneMode.CLEAN, true))
         assertEquals(ToneMode.PROFESSIONAL, AppToneResolver.resolveTone("com.zoho.mail", ToneMode.CLEAN, true))
         assertEquals(ToneMode.PROFESSIONAL, AppToneResolver.resolveTone("com.Slack", ToneMode.CLEAN, true))
+        assertEquals(ToneMode.PROMPT, AppToneResolver.resolveTone("com.google.android.apps.antigravity", ToneMode.CASUAL, true))
+        assertEquals(ToneMode.PROMPT, AppToneResolver.resolveTone("com.openai.chatgpt", ToneMode.CASUAL, true))
+        assertEquals(ToneMode.PROMPT, AppToneResolver.resolveTone("com.anthropic.claude", ToneMode.CASUAL, true))
+        assertEquals(
+            ToneMode.PROMPT,
+            AppToneResolver.resolveTone("com.android.chrome", ToneMode.CASUAL, true, windowTitle = "Antigravity - Google Chrome")
+        )
+        assertEquals(
+            ToneMode.PROFESSIONAL,
+            AppToneResolver.resolveTone("com.android.chrome", ToneMode.CASUAL, true, windowTitle = "Inbox - Gmail")
+        )
         assertEquals(ToneMode.CLEAN, AppToneResolver.resolveTone("com.whatsapp", ToneMode.CLEAN, false))
         assertEquals("Proton Mail", AppToneResolver.shortAppLabel("me.proton.android.mail"))
         assertEquals("WhatsApp", AppToneResolver.shortAppLabel("com.whatsapp"))
+        assertEquals("Antigravity", AppToneResolver.shortAppLabel("com.android.chrome", windowTitle = "Antigravity"))
+    }
+
+    @Test
+    fun hallucinationGuard_blocksMusicAndCjkButKeepsHindiAndEnglish() {
+        assertEquals("", SttHallucinationGuard.scrubStandalone("谢谢观看"))
+        assertEquals("", SttHallucinationGuard.scrubStandalone("今天天气真好我们一起去唱歌"))
+        assertEquals("", SttHallucinationGuard.scrubStandalone("시청해 주셔서 감사합니다"))
+        assertEquals("", SttHallucinationGuard.scrubStandalone("ご視聴ありがとうございました"))
+        assertEquals("", SttHallucinationGuard.scrubStandalone("[music]"))
+        assertEquals("", SttHallucinationGuard.scrubStandalone("♪ ♪"))
+        assertEquals("Meet at 3:30.", SttHallucinationGuard.scrubStandalone("♪ Meet at 3:30. ♪"))
+        assertEquals(
+            "मैं कल 8 बजे आऊंगा",
+            SttHallucinationGuard.scrubStandalone("मैं कल 8 बजे आऊंगा", setOf("hinglish"))
+        )
+        assertEquals(
+            "Main kal 8 baje aaunga.",
+            SttHallucinationGuard.scrubStandalone("Main kal 8 baje aaunga.", setOf("hinglish"))
+        )
+        assertTrue(SttHallucinationGuard.hasUnexpectedScript("谢谢观看", setOf("en")))
+        assertFalse(SttHallucinationGuard.hasUnexpectedScript("मैं कल आऊंगा", setOf("hi")))
+    }
+
+    @Test
+    fun sanitizeOutput_cleansQualityStutterAndMusicArtifacts() {
+        val client = GroqTextCleanupClient(OkHttpClient())
+        assertEquals(
+            "You should check the quality.",
+            client.sanitizeOutput("You should check the quality and quality.", "you should check the quality")
+        )
+        assertEquals(
+            "It gets better and better every day.",
+            client.sanitizeOutput("It gets better and better every day.", "it gets better and better every day")
+        )
+        assertEquals(
+            "Testing anti-gravity today.",
+            client.sanitizeOutput("Testing anti\u2011gravity today. [music]", "testing")
+        )
     }
 
     @Test

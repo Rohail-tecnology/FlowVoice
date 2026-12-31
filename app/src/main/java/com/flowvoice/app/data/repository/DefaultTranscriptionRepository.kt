@@ -41,6 +41,7 @@ class DefaultTranscriptionRepository @Inject constructor(
         audioFile: File,
         settings: DictationSettings,
         activePackage: String?,
+        activeWindowTitle: String?,
         textBeforeCursor: String?,
         retainOnFailure: Boolean
     ): Result<Transcript> = withContext(Dispatchers.IO) {
@@ -79,11 +80,13 @@ class DefaultTranscriptionRepository @Inject constructor(
             val effectiveTone = AppToneResolver.resolveTone(
                 packageName = activePackage,
                 defaultTone = settings.toneMode,
-                smartPerAppEnabled = settings.smartPerAppTone
+                smartPerAppEnabled = settings.smartPerAppTone,
+                windowTitle = activeWindowTitle
             )
             val appProfile = AppToneResolver.appWritingProfile(
                 packageName = activePackage,
-                smartPerAppEnabled = settings.smartPerAppTone
+                smartPerAppEnabled = settings.smartPerAppTone,
+                windowTitle = activeWindowTitle
             )
 
             val polishStartNs = System.nanoTime()
@@ -105,7 +108,11 @@ class DefaultTranscriptionRepository @Inject constructor(
             val polishMs = ((System.nanoTime() - polishStartNs) / 1_000_000L).coerceAtLeast(0L)
 
             val finalText = settings.applySnippets(polishResult.text)
-            val appLabel = if (settings.smartPerAppTone) AppToneResolver.shortAppLabel(activePackage) else null
+            val appLabel = if (settings.smartPerAppTone) {
+                AppToneResolver.shortAppLabel(activePackage, activeWindowTitle)
+            } else {
+                null
+            }
             val baseToneLabel = when {
                 appLabel != null -> "${effectiveTone.label} · $appLabel"
                 else -> effectiveTone.label

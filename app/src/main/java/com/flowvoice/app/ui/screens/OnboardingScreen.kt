@@ -231,7 +231,14 @@ fun OnboardingScreen(
                     onSelectLang = { selectedLang = it },
                     onSelectApp = { selectedApp = it },
                     onContinue = {
-                        onApplyPreset(selectedLang, selectedApp.tone)
+                        // WhatsApp already switches to Casual automatically via AppToneResolver;
+                        // keep Clean as the global fallback so notes and AI apps stay sharp.
+                        val globalTone = if (selectedApp == OnboardingAppChoice.WHATSAPP) {
+                            ToneMode.CLEAN
+                        } else {
+                            selectedApp.tone
+                        }
+                        onApplyPreset(selectedLang, globalTone)
                         step = 1
                     }
                 )

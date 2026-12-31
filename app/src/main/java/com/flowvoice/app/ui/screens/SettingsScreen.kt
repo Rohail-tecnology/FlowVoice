@@ -318,7 +318,7 @@ fun SettingsScreen(
             SettingsDivider()
             SettingsToggleRow(
                 title = "Auto tone per app",
-                subtitle = "Casual in WhatsApp/Instagram, Work in Gmail/LinkedIn.",
+                subtitle = "Prompt in Antigravity/ChatGPT/Claude, Casual in WhatsApp, Work in Gmail/LinkedIn.",
                 checked = settings.smartPerAppTone,
                 onCheckedChange = onSmartPerAppChange
             )

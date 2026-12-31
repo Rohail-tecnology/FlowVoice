@@ -12,6 +12,7 @@ interface TranscriptionRepository {
         audioFile: File,
         settings: DictationSettings,
         activePackage: String? = null,
+        activeWindowTitle: String? = null,
         textBeforeCursor: String? = null,
         retainOnFailure: Boolean = false
     ): Result<Transcript>
