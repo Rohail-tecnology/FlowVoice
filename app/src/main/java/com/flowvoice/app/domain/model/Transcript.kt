@@ -178,12 +178,18 @@ object AppToneResolver {
         "antigravity", "chatgpt", "claude", "perplexity", "deepseek",
         "grok", "copilot", "cursor", "windsurf", "poe", "replit"
     )
-    private val aiTitleKeywords = listOf(
-        "antigravity", "anti-gravity", "chatgpt", "claude", "gemini",
-        "perplexity", "deepseek", "grok", "copilot", "cursor", "ai studio"
+    private val aiTitleRegex = Regex(
+        "\\b(?:antigravity|anti-gravity|chatgpt|claude|gemini|perplexity|deepseek|grok|copilot|cursor|ai studio)\\b",
+        RegexOption.IGNORE_CASE
     )
-    private val emailTitleKeywords = listOf("gmail", "outlook", "proton mail", "inbox", "compose")
-    private val chatTitleKeywords = listOf("whatsapp", "telegram", "instagram", "messages")
+    private val emailTitleRegex = Regex(
+        "\\b(?:gmail|outlook|proton mail|fastmail|zoho mail)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val chatTitleRegex = Regex(
+        "\\b(?:whatsapp|telegram|instagram)\\b",
+        RegexOption.IGNORE_CASE
+    )
 
     private fun segmentsOf(packageName: String): Set<String> =
         packageName.lowercase(Locale.US).split('.').filter { it.isNotEmpty() }.toSet()
@@ -193,9 +199,8 @@ object AppToneResolver {
 
     private fun isAiApp(pkg: String, segs: Set<String>, windowTitle: String?): Boolean {
         if (pkg in aiPromptExact || segs.any { it in aiPromptSegments }) return true
-        if (!windowTitle.isNullOrBlank()) {
-            val title = windowTitle.lowercase(Locale.US)
-            if (aiTitleKeywords.any { it in title }) return true
+        if (isBrowserPackage(segs) && !windowTitle.isNullOrBlank()) {
+            if (aiTitleRegex.containsMatchIn(windowTitle)) return true
         }
         return false
     }
@@ -209,7 +214,7 @@ object AppToneResolver {
         if (!smartPerAppEnabled) return defaultTone
         val pkg = packageName.orEmpty().lowercase(Locale.US)
         val segs = if (pkg.isNotEmpty()) segmentsOf(pkg) else emptySet()
-        val title = windowTitle?.lowercase(Locale.US).orEmpty()
+        val title = windowTitle.orEmpty()
 
         return when {
             isAiApp(pkg, segs, windowTitle) -> ToneMode.PROMPT
@@ -217,9 +222,9 @@ object AppToneResolver {
             pkg in workEmailExact ||
                 segs.any { it in workEmailSegments || it in workChatSegments || it in socialProSegments } ->
                 ToneMode.PROFESSIONAL
-            isBrowserPackage(segs) && title.isNotEmpty() -> when {
-                emailTitleKeywords.any { it in title } -> ToneMode.PROFESSIONAL
-                chatTitleKeywords.any { it in title } -> ToneMode.CASUAL
+            isBrowserPackage(segs) && title.isNotBlank() -> when {
+                emailTitleRegex.containsMatchIn(title) -> ToneMode.PROFESSIONAL
+                chatTitleRegex.containsMatchIn(title) -> ToneMode.CASUAL
                 else -> defaultTone
             }
             pkg.isEmpty() -> defaultTone
@@ -236,17 +241,17 @@ object AppToneResolver {
         if (!smartPerAppEnabled) return null
         val pkg = packageName.orEmpty().lowercase(Locale.US)
         val segs = if (pkg.isNotEmpty()) segmentsOf(pkg) else emptySet()
-        val title = windowTitle?.lowercase(Locale.US).orEmpty()
+        val title = windowTitle.orEmpty()
         return when {
             isAiApp(pkg, segs, windowTitle) ->
                 "AI assistant / coding prompt box (e.g. Antigravity, ChatGPT, Claude): make the prompt crystal clear, direct, and well-structured; preserve exact product/code names (like 'Antigravity', never 'anti-gravity'), file paths, and numbered requirements; remove redundant phrasing."
             segs.any { it in setOf("whatsapp", "telegram", "signal", "messenger", "messaging", "mms", "sms") } ||
-                (isBrowserPackage(segs) && chatTitleKeywords.any { it in title }) ->
+                (isBrowserPackage(segs) && title.isNotBlank() && chatTitleRegex.containsMatchIn(title)) ->
                 "Messaging chat (WhatsApp/SMS): keep it natural, warm, and concise; avoid stiff email sign-offs or overly formal phrasing. Still format spoken lists clearly with 1./2./3. or '- '."
             segs.any { it in setOf("instagram", "snapchat", "threads", "twitter") } ->
                 "Social/DM app: punchy, conversational, natural phrasing. Still format spoken lists clearly with 1./2./3. or '- '."
             pkg in workEmailExact || segs.any { it in workEmailSegments } ||
-                (isBrowserPackage(segs) && emailTitleKeywords.any { it in title }) ->
+                (isBrowserPackage(segs) && title.isNotBlank() && emailTitleRegex.containsMatchIn(title)) ->
                 "Email app: clear paragraphs, polished grammar, proper capitalization and punctuation; break greeting/body/sign-off onto separate lines when spoken, and format spoken lists cleanly."
             segs.any { it in workChatSegments } ->
                 "Team work chat (Slack/Teams): crisp, direct, scannable; format multi-item updates cleanly as numbered or bulleted lists."
@@ -261,15 +266,17 @@ object AppToneResolver {
     fun shortAppLabel(packageName: String?, windowTitle: String? = null): String? {
         val pkg = packageName.orEmpty().lowercase(Locale.US)
         val segs = if (pkg.isNotEmpty()) segmentsOf(pkg) else emptySet()
-        val title = windowTitle?.lowercase(Locale.US).orEmpty()
+        val browserTitle = if (isBrowserPackage(segs)) windowTitle.orEmpty() else ""
+        fun hasTitle(word: String): Boolean =
+            browserTitle.isNotEmpty() && Regex("\\b${Pattern.quote(word)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(browserTitle)
         return when {
-            "antigravity" in segs || "antigravity" in title || "anti-gravity" in title -> "Antigravity"
-            "whatsapp" in segs || "whatsapp" in title -> "WhatsApp"
-            pkg == "com.google.android.gm" || "gmail" in segs || "gmail" in title -> "Gmail"
+            "antigravity" in segs || hasTitle("antigravity") || hasTitle("anti-gravity") -> "Antigravity"
+            "whatsapp" in segs || hasTitle("whatsapp") -> "WhatsApp"
+            pkg == "com.google.android.gm" || "gmail" in segs || hasTitle("gmail") -> "Gmail"
             "telegram" in segs -> "Telegram"
             "instagram" in segs -> "Instagram"
             "slack" in segs -> "Slack"
-            "outlook" in segs -> "Outlook"
+            "outlook" in segs || hasTitle("outlook") -> "Outlook"
             "protonmail" in segs || pkg.startsWith("me.proton.android.mail") -> "Proton Mail"
             pkg in workEmailExact || segs.any { it in workEmailSegments } -> "Mail"
             "linkedin" in segs -> "LinkedIn"
@@ -277,14 +284,14 @@ object AppToneResolver {
             "notion" in segs -> "Notion"
             "docs" in segs -> "Docs"
             "teams" in segs -> "Teams"
-            pkg == "com.openai.chatgpt" || "chatgpt" in segs || "chatgpt" in title -> "ChatGPT"
-            "claude" in segs || "claude" in title -> "Claude"
-            pkg == "com.google.android.apps.bard" || "gemini" in title -> "Gemini"
-            "perplexity" in segs || "perplexity" in title -> "Perplexity"
-            "deepseek" in segs || "deepseek" in title -> "DeepSeek"
-            "grok" in segs || "grok" in title -> "Grok"
-            "copilot" in segs || "copilot" in title -> "Copilot"
-            "cursor" in segs -> "Cursor"
+            pkg == "com.openai.chatgpt" || "chatgpt" in segs || hasTitle("chatgpt") -> "ChatGPT"
+            "claude" in segs || hasTitle("claude") -> "Claude"
+            pkg == "com.google.android.apps.bard" || hasTitle("gemini") -> "Gemini"
+            "perplexity" in segs || hasTitle("perplexity") -> "Perplexity"
+            "deepseek" in segs || hasTitle("deepseek") -> "DeepSeek"
+            "grok" in segs || hasTitle("grok") -> "Grok"
+            "copilot" in segs || hasTitle("copilot") -> "Copilot"
+            "cursor" in segs || hasTitle("cursor") -> "Cursor"
             segs.any { it in setOf("messaging", "mms", "sms") } -> "Messages"
             else -> null
         }
@@ -319,7 +326,7 @@ data class DictationSettings(
     val isHinglish: Boolean
         get() {
             val codes = selectedLanguageCodes()
-            return "hinglish" in codes || ("en" in codes && "hi" in codes)
+            return "hinglish" in codes || (codes.size == 2 && "en" in codes && "hi" in codes)
         }
 
     fun whisperLanguageCode(): String? {
@@ -364,13 +371,19 @@ data class DictationSettings(
 
     /**
      * Builds a concise vocabulary hint for Whisper (max 224 tokens per Groq docs).
-     * Includes only the user's personal dictionary terms — never fake sentences that Whisper
-     * could echo into short transcripts.
+     * Stops on whole-term boundaries so partial words never bias transcription.
      */
     fun buildWhisperPrompt(): String? {
         val terms = personalDictionaryList()
         if (terms.isEmpty()) return null
-        return terms.joinToString(", ").take(MAX_WHISPER_PROMPT_CHARS).ifBlank { null }
+        val builder = StringBuilder()
+        for (term in terms) {
+            val nextLen = if (builder.isEmpty()) term.length else builder.length + 2 + term.length
+            if (nextLen > MAX_WHISPER_PROMPT_CHARS) break
+            if (builder.isNotEmpty()) builder.append(", ")
+            builder.append(term)
+        }
+        return builder.toString().ifBlank { null }
     }
 
     fun personalDictionaryList(): List<String> = personalDictionary
@@ -379,15 +392,18 @@ data class DictationSettings(
         .filter { it.isNotEmpty() }
         .distinct()
 
-    /** Parses lines formatted as `trigger => replacement` or `trigger -> replacement`. */
+    /** Parses lines formatted as `trigger => replacement` or `trigger -> replacement` using earliest separator. */
     fun snippetRules(): List<SnippetRule> = snippetsText
         .lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .mapNotNull { line ->
+            val fatIdx = line.indexOf("=>")
+            val thinIdx = line.indexOf("->")
             val sep = when {
-                line.contains("=>") -> "=>"
-                line.contains("->") -> "->"
+                fatIdx >= 0 && thinIdx >= 0 -> if (fatIdx < thinIdx) "=>" else "->"
+                fatIdx >= 0 -> "=>"
+                thinIdx >= 0 -> "->"
                 else -> return@mapNotNull null
             }
             val trigger = line.substringBefore(sep).trim().take(MAX_SNIPPET_TRIGGER_CHARS)
@@ -403,8 +419,7 @@ data class DictationSettings(
 
     /**
      * Single-pass case-insensitive Unicode-boundary snippet replacement.
-     * Supports punctuation/accented triggers (`@email`, `c++`, `café`) without cascading
-     * exponential expansion across chained rules.
+     * Supports punctuation, Indic matras (`\p{M}`), and accented triggers (`café`).
      */
     fun applySnippets(input: String): String {
         val rules = snippetRules()
@@ -413,7 +428,11 @@ data class DictationSettings(
         val alternation = rules
             .sortedByDescending { it.trigger.length }
             .joinToString("|") { Pattern.quote(it.trigger) }
-        val regex = Regex("(?<![\\p{L}\\p{N}_])($alternation)(?![\\p{L}\\p{N}_])", RegexOption.IGNORE_CASE)
+        val pattern = Pattern.compile(
+            "(?<![\\p{L}\\p{M}\\p{N}_])($alternation)(?![\\p{L}\\p{M}\\p{N}_])",
+            Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+        )
+        val regex = pattern.toRegex()
         val maxOutputLength = maxOf(input.length * 2, MAX_SNIPPET_OUTPUT_CHARS)
         val replaced = regex.replace(input) { match ->
             lookup[match.value.lowercase(Locale.ROOT)]?.replacement ?: match.value
@@ -443,10 +462,10 @@ data class DictationSettings(
 
 /**
  * Pure-Kotlin helper that finds newly corrected names or terms when a user edits a note
- * in Journal (e.g., "prayer" -> "Priya"), without watching keystrokes in other apps.
+ * in Journal (e.g., "prayer" -> "Priya", "rohit" -> "Rohit"), preserving Indic matras (`\p{M}`).
  */
 object DictionaryLearner {
-    private val TOKEN_STRIP_REGEX = Regex("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}]+$")
+    private val TOKEN_STRIP_REGEX = Regex("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{M}\\p{N}]+$")
     private val STOPWORDS = setOf(
         "the", "and", "for", "with", "that", "this", "from", "have", "will", "your",
         "about", "would", "there", "their", "what", "when", "where", "which", "were",
@@ -483,6 +502,7 @@ object DictionaryLearner {
         }
         if (editEnd < start) return emptyList()
 
+        val origExactSet = origTokens.toSet()
         val origLowerSet = origTokens.map { it.lowercase(Locale.ROOT) }.toSet()
         val existingLower = existingTerms.map { it.lowercase(Locale.ROOT) }.toSet()
         val added = mutableListOf<String>()
@@ -491,10 +511,12 @@ object DictionaryLearner {
         for (i in start..editEnd) {
             val token = editTokens[i]
             val lower = token.lowercase(Locale.ROOT)
+            val isNewWord = lower !in origLowerSet
+            val isCapitalizedFix = !isNewWord && token !in origExactSet && token.any { it.isUpperCase() }
             val isWorthLearning = token.length >= 3 &&
                 lower !in STOPWORDS &&
                 lower !in existingLower &&
-                lower !in origLowerSet &&
+                (isNewWord || isCapitalizedFix) &&
                 seen.add(lower) &&
                 (token.any { it.isUpperCase() } || token.any { it.isDigit() } || i <= origEnd)
             if (isWorthLearning) {

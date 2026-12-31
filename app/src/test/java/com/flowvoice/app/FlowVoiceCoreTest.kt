@@ -154,5 +154,99 @@ class FlowVoiceCoreTest {
         assertTrue(client.detectFormattingHint("First call mom, second send the deck")?.contains("numbered") == true)
         assertTrue(client.detectFormattingHint("Point one charger point two bottle")?.contains("numbered") == true)
         assertNull(client.detectFormattingHint("Hey let us meet at 3:30 near the cafe."))
+        assertNull(client.detectFormattingHint("First time I tried the second option it failed."))
+    }
+
+    @Test
+    fun appToneResolver_avoidsFalseTitleAndPackageHijacks() {
+        assertEquals(
+            ToneMode.CASUAL,
+            AppToneResolver.resolveTone("com.android.chrome", ToneMode.CASUAL, true, windowTitle = "Capgemini Careers - Google Chrome")
+        )
+        assertEquals(
+            ToneMode.CASUAL,
+            AppToneResolver.resolveTone("com.android.chrome", ToneMode.CASUAL, true, windowTitle = "Jetpack Compose Guide - Google Chrome")
+        )
+        assertEquals(
+            ToneMode.CASUAL,
+            AppToneResolver.resolveTone("com.whatsapp", ToneMode.CLEAN, true, windowTitle = "Gemini Friends")
+        )
+        assertEquals(
+            ToneMode.PROMPT,
+            AppToneResolver.resolveTone("com.android.chrome", ToneMode.CASUAL, true, windowTitle = "Antigravity - Google Chrome")
+        )
+        assertEquals(
+            ToneMode.CASUAL,
+            AppToneResolver.resolveTone("com.android.chrome", ToneMode.CASUAL, true, windowTitle = "ngrok tunnel docs")
+        )
+    }
+
+    @Test
+    fun dictionaryLearner_preservesIndicMatrasAndCapitalizationFixes() {
+        val indic = DictionaryLearner.suggestTerms(
+            original = "कल पारिया और पुण जाना",
+            edited = "कल प्रिया और पुणे जाना",
+            existingTerms = emptyList()
+        )
+        assertEquals(listOf("प्रिया", "पुणे"), indic)
+
+        val capFix = DictionaryLearner.suggestTerms(
+            original = "Send the note to rohit tomorrow.",
+            edited = "Send the note to Rohit tomorrow.",
+            existingTerms = emptyList()
+        )
+        assertEquals(listOf("Rohit"), capFix)
+    }
+
+    @Test
+    fun dictationSettings_handlesMultiLangUnicodeSnippetsAndPromptBounds() {
+        val enHiFr = DictationSettings(languageCode = "en+hi+fr")
+        assertFalse(enHiFr.isHinglish)
+
+        val snippets = DictationSettings(
+            snippetsText = """
+                café => Coffee Shop
+                राम => Ram
+                arrow -> (x) => x * 2
+            """.trimIndent()
+        )
+        assertEquals("Meet at Coffee Shop", snippets.applySnippets("Meet at CAFÉ"))
+        assertEquals("रामायण पढ़ो", snippets.applySnippets("रामायण पढ़ो"))
+        val arrowRule = snippets.snippetRules().first { it.trigger == "arrow" }
+        assertEquals("(x) => x * 2", arrowRule.replacement)
+
+        val terms = (1..80).map { "LongTerm%02d".format(it) }
+        val prompt = DictationSettings(
+            personalDictionary = terms.joinToString(", ")
+        ).buildWhisperPrompt()
+        assertNotNull(prompt)
+        assertTrue(prompt!!.length <= 500)
+        assertTrue(prompt.split(", ").all { it in terms })
+    }
+
+    @Test
+    fun sanitizeOutput_preservesPathsProperNounsNewlinesXmlAndQuotes() {
+        val client = GroqTextCleanupClient(OkHttpClient())
+        assertEquals("Open .env now.", client.sanitizeOutput("Open .env now.", "open .env now"))
+        assertEquals("Run ./gradlew test.", client.sanitizeOutput("Run ./gradlew test.", "run ./gradlew test"))
+        assertEquals("Take vitamin A a day.", client.sanitizeOutput("Take vitamin A a day.", "take vitamin A a day"))
+        assertEquals("Johnson and Johnson called.", client.sanitizeOutput("Johnson and Johnson called.", "johnson and johnson called"))
+        assertEquals("I need you\nYou have the file.", client.sanitizeOutput("I need you\nYou have the file.", "i need you you have the file"))
+        assertEquals(
+            "Wrap in <output>hi</output>.",
+            client.sanitizeOutput("Wrap in <output>hi</output>.", "wrap in output", stripInternalXmlTags = false)
+        )
+        assertEquals(
+            "\"Hello world\"",
+            client.sanitizeOutput("\"Hello world\"", "hello world", preserveOuterQuotes = true)
+        )
+    }
+
+    @Test
+    fun hallucinationGuard_preservesUrduNoiseTagsAndMixedSentence() {
+        assertFalse(SttHallucinationGuard.hasUnexpectedScript("میں کل آؤں گا", setOf("hinglish")))
+        assertEquals("Hello world.", SttHallucinationGuard.scrubStandalone("(music) Hello world. [laughter]"))
+        assertEquals("Thank you for watching", SttHallucinationGuard.scrubStandalone("Thank you for watching"))
+        assertEquals("Meet me at 5pm 的.", SttHallucinationGuard.scrubStandalone("Meet me at 5pm 的."))
     }
 }

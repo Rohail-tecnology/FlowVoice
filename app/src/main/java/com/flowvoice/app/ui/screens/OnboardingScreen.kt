@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -75,6 +77,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -108,8 +111,7 @@ fun OnboardingScreen(
     uiState: DictationUiState,
     amplitude: Float,
     onApplyPreset: (languageCode: String, toneMode: ToneMode) -> Unit,
-    onSaveApiKey: (String) -> Unit,
-    onTestApiKey: (String) -> Unit,
+    onVerifyAndSaveApiKey: (String, (Boolean) -> Unit) -> Unit,
     onToggleRecording: () -> Unit,
     onFinish: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -121,6 +123,7 @@ fun OnboardingScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var step by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = step > 0) { step-- }
     var selectedLang by remember {
         mutableStateOf(
             when {
@@ -152,7 +155,7 @@ fun OnboardingScreen(
     }
 
     // Celebrate the real first polished dictation inside the sandbox.
-    LaunchedEffect(uiState.latestTranscript?.id) {
+    LaunchedEffect(uiState.latestTranscript?.id, uiState.isTranscribing) {
         val latest = uiState.latestTranscript ?: return@LaunchedEffect
         if (step == 1 && latest.id != sandboxBaselineId && !uiState.isTranscribing) {
             sandboxSucceeded = true
@@ -257,8 +260,9 @@ fun OnboardingScreen(
                         val clip = clipboard.getText()?.text?.trim().orEmpty()
                         if (clip.isNotEmpty()) {
                             apiKeyInput = clip
-                            onSaveApiKey(clip)
-                            onTestApiKey(clip)
+                            onVerifyAndSaveApiKey(clip) { ok ->
+                                if (ok) apiKeyInput = ""
+                            }
                         } else {
                             onShowMessage("Clipboard is empty. Copy your Groq key first.")
                         }
@@ -266,8 +270,9 @@ fun OnboardingScreen(
                     onSaveAndTest = {
                         val cleaned = apiKeyInput.trim()
                         if (cleaned.isNotEmpty()) {
-                            onSaveApiKey(cleaned)
-                            onTestApiKey(cleaned)
+                            onVerifyAndSaveApiKey(cleaned) { ok ->
+                                if (ok) apiKeyInput = ""
+                            }
                         }
                     },
                     hasMic = hasMic,
@@ -287,10 +292,12 @@ fun OnboardingScreen(
                 else -> UnlockOverlayStep(
                     hasOverlay = hasOverlay,
                     hasAccessibility = hasAccessibility,
+                    hasMic = hasMic,
+                    hasApiKey = uiState.hasApiKey,
                     onOpenOverlay = { PermissionHelper.openOverlaySettings(context) },
                     onOpenAccessibility = { PermissionHelper.openAccessibilitySettings(context) },
                     onStartPillAndFinish = {
-                        if (hasOverlay && hasMic) {
+                        if (hasOverlay && hasMic && uiState.hasApiKey) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                 !PermissionHelper.hasNotificationPermission(context)
                             ) {
@@ -298,6 +305,8 @@ fun OnboardingScreen(
                                 return@UnlockOverlayStep
                             }
                             OverlayDictationService.start(context)
+                        } else if (hasOverlay && (!hasMic || !uiState.hasApiKey)) {
+                            onShowMessage("Add your Groq key and mic access in Studio to start the pill.")
                         }
                         onFinish()
                     }
@@ -466,7 +475,7 @@ private fun FirstDictationStep(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (uiState.hasApiKey && apiKeyInput.isBlank()) {
+                if (uiState.hasApiKey && apiKeyInput.isBlank() && uiState.keyTestOk != false) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -490,6 +499,10 @@ private fun FirstDictationStep(
                         placeholder = { Text("gsk_…") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
                         leadingIcon = { Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth()
@@ -660,11 +673,13 @@ private fun FirstDictationStep(
 private fun UnlockOverlayStep(
     hasOverlay: Boolean,
     hasAccessibility: Boolean,
+    hasMic: Boolean,
+    hasApiKey: Boolean,
     onOpenOverlay: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onStartPillAndFinish: () -> Unit
 ) {
-    val bothReady = hasOverlay && hasAccessibility
+    val bothReady = hasOverlay && hasAccessibility && hasMic && hasApiKey
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(

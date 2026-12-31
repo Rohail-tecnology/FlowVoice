@@ -60,6 +60,13 @@ class DefaultTranscriptionRepository @Inject constructor(
                 }
             val sttMs = ((System.nanoTime() - sttStartNs) / 1_000_000L).coerceAtLeast(0L)
 
+            val rawClean = response.text.trim()
+            if (rawClean.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("No speech detected. Try speaking a bit closer to the mic.")
+                )
+            }
+
             val savedAudioPath = if (settings.localAudioReplayEnabled) {
                 localAudioVault.saveClip(audioFile)
             } else {
@@ -68,14 +75,6 @@ class DefaultTranscriptionRepository @Inject constructor(
             // Upload succeeded — delete temp audio immediately for user privacy.
             audioFile.delete()
             shouldDeleteOnExit = false
-
-            val rawClean = response.text.trim()
-            if (rawClean.isBlank()) {
-                localAudioVault.deleteClip(savedAudioPath)
-                return@withContext Result.failure(
-                    IllegalStateException("No speech detected. Try speaking a bit closer to the mic.")
-                )
-            }
 
             val effectiveTone = AppToneResolver.resolveTone(
                 packageName = activePackage,
@@ -137,10 +136,15 @@ class DefaultTranscriptionRepository @Inject constructor(
                 PolishStatus.RAW_FALLBACK -> "Raw"
                 PolishStatus.SKIPPED_EXACT -> "Exact"
             }
+            val savedLanguage = if (settings.isHinglish && polishResult.status != PolishStatus.RAW_FALLBACK) {
+                "hinglish"
+            } else {
+                response.language
+            }
 
             val entity = TranscriptEntity(
                 text = finalText,
-                language = if (settings.isHinglish) "hinglish" else response.language,
+                language = savedLanguage,
                 durationSeconds = response.durationSeconds,
                 createdAtMillis = System.currentTimeMillis(),
                 toneLabel = savedToneLabel,
@@ -214,8 +218,9 @@ class DefaultTranscriptionRepository @Inject constructor(
             ?: return@withContext Result.failure(
                 IllegalStateException("Add your Groq API key in Studio first.")
             )
+        val sourceText = transcript.rawText?.takeIf { it.isNotBlank() } ?: transcript.text
         val polished = groqTextCleanupClient.polishStrict(
-            rawTranscript = transcript.text,
+            rawTranscript = sourceText,
             apiKey = apiKey,
             context = PolishContext(
                 toneMode = toneMode,
@@ -223,7 +228,8 @@ class DefaultTranscriptionRepository @Inject constructor(
                 isHinglish = settings.isHinglish,
                 removeFillers = settings.removeFillers,
                 customPrompt = settings.customPrompt,
-                vocabulary = settings.personalDictionaryList()
+                vocabulary = settings.personalDictionaryList(),
+                languageHint = settings.languagePromptHint()
             )
         ).getOrElse { return@withContext Result.failure(it) }
 

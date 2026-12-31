@@ -135,16 +135,20 @@ fun HistoryScreen(
         val audioFile = remember(item.audioPath) {
             item.audioPath?.let(::File)?.takeIf { it.exists() && it.length() > 44L }
         }
-        val learnedSuggestions = remember(draft, item.text, item.rawText, dictionaryTerms) {
+        val learnedSuggestions = remember(draft, item.text, item.rawText, dictionaryTerms, showingRaw) {
             val base = if (showingRaw) item.rawText.orEmpty() else item.text
             DictionaryLearner.suggestTerms(base, draft, dictionaryTerms)
         }
 
         DisposableEffect(item.id) {
             onDispose {
-                runCatching { player?.stop() }
-                runCatching { player?.release() }
+                val active = player
                 player = null
+                isPlayingClip = false
+                if (active != null) {
+                    runCatching { active.stop() }
+                    runCatching { active.release() }
+                }
             }
         }
 
@@ -237,27 +241,55 @@ fun HistoryScreen(
                         if (audioFile != null) {
                             OutlinedButton(
                                 onClick = {
-                                    if (isPlayingClip) {
-                                        runCatching { player?.stop() }
-                                        runCatching { player?.release() }
+                                    if (isPlayingClip || player != null) {
+                                        val active = player
                                         player = null
                                         isPlayingClip = false
+                                        if (active != null) {
+                                            runCatching { active.stop() }
+                                            runCatching { active.release() }
+                                        }
                                     } else {
+                                        val mp = MediaPlayer()
                                         runCatching {
-                                            val mp = MediaPlayer().apply {
-                                                setDataSource(audioFile.absolutePath)
-                                                setOnCompletionListener {
-                                                    runCatching { release() }
+                                            player = mp
+                                            mp.setDataSource(audioFile.absolutePath)
+                                            mp.setOnPreparedListener { ready ->
+                                                if (player === ready) {
+                                                    runCatching {
+                                                        ready.start()
+                                                        isPlayingClip = true
+                                                    }.onFailure {
+                                                        player = null
+                                                        isPlayingClip = false
+                                                        runCatching { ready.release() }
+                                                        onShowMessage("Could not play local audio clip.")
+                                                    }
+                                                } else {
+                                                    runCatching { ready.release() }
+                                                }
+                                            }
+                                            mp.setOnCompletionListener { done ->
+                                                if (player === done) {
                                                     player = null
                                                     isPlayingClip = false
                                                 }
-                                                prepare()
-                                                start()
+                                                runCatching { done.release() }
                                             }
-                                            player = mp
-                                            isPlayingClip = true
+                                            mp.setOnErrorListener { failed, _, _ ->
+                                                if (player === failed) {
+                                                    player = null
+                                                    isPlayingClip = false
+                                                }
+                                                runCatching { failed.release() }
+                                                onShowMessage("Could not play local audio clip.")
+                                                true
+                                            }
+                                            mp.prepareAsync()
                                         }.onFailure {
+                                            if (player === mp) player = null
                                             isPlayingClip = false
+                                            runCatching { mp.release() }
                                             onShowMessage("Could not play local audio clip.")
                                         }
                                     }
@@ -429,7 +461,7 @@ fun HistoryScreen(
                         }
                         runCatching {
                             context.startActivity(Intent.createChooser(sendIntent, "Export journal"))
-                        }.onFailure { onShowMessage("No app available to share.") }
+                        }.onFailure { onShowMessage("Export too large or no app available to share.") }
                     }
                 ) {
                     Icon(

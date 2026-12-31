@@ -3,58 +3,64 @@ package com.flowvoice.app.data.audio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * Zero-asset synthesized hardware clicks (~2 KB of code, zero APK bloat) for optional
- * tactile mic start/stop feedback when dictating with earbuds or without looking at screen.
+ * Zero-asset synthesized hardware clicks (~2 KB of code, zero APK bloat) serialized on a
+ * single daemon worker so rapid toggles never overlap AudioTracks.
+ * `playStartBlocking()` finishes before `AudioRecord.startRecording()` opens so the chime
+ * never bleeds into the recorded WAV.
  */
 @Singleton
 class SoundCuePlayer @Inject constructor() {
 
     private val startPcm: ShortArray by lazy { synthesizeChime(startHz = 620.0, endHz = 880.0, durationMs = 42) }
     private val stopPcm: ShortArray by lazy { synthesizeChime(startHz = 760.0, endHz = 510.0, durationMs = 38) }
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "flowvoice-chime").apply { isDaemon = true }
+    }
 
-    fun playStart() = playAsync(startPcm)
-    fun playStop() = playAsync(stopPcm)
+    fun playStartAndWait() {
+        runCatching { executor.submit { playNow(startPcm, waitMs = 110L) }.get() }
+    }
 
-    private fun playAsync(samples: ShortArray) {
-        Thread({
-            var track: AudioTrack? = null
-            try {
-                val byteSize = samples.size * 2
-                track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(SAMPLE_RATE)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(byteSize)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .build()
-                track.write(samples, 0, samples.size)
-                track.play()
-                Thread.sleep(65L)
-            } catch (_: Throwable) {
-                // Non-critical feedback cue — never fail dictation on audio focus quirks.
-            } finally {
-                runCatching { track?.stop() }
-                runCatching { track?.release() }
-            }
-        }, "flowvoice-chime").apply {
-            isDaemon = true
-            start()
+    fun playStop() {
+        runCatching { executor.execute { playNow(stopPcm, waitMs = 110L) } }
+    }
+
+    private fun playNow(samples: ShortArray, waitMs: Long) {
+        var track: AudioTrack? = null
+        try {
+            val byteSize = samples.size * 2
+            track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(byteSize)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            track.write(samples, 0, samples.size)
+            track.play()
+            Thread.sleep(waitMs)
+        } catch (_: Throwable) {
+            // Non-critical feedback cue — never fail dictation on audio focus quirks.
+        } finally {
+            runCatching { track?.stop() }
+            runCatching { track?.release() }
         }
     }
 

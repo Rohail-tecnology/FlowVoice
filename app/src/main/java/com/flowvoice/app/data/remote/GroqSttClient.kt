@@ -70,8 +70,8 @@ internal fun JSONObject.optNonNullString(key: String): String =
  * - Uses `verbose_json` segment metadata conservatively to scrub true silent hallucinations and
  *   repetition loops without ever dropping quiet or accented speech.
  * - Adaptive Accuracy Fallback: when on `whisper-large-v3-turbo` and confidence is low
- *   (`avg_logprob < -0.60`) or output scrubbed blank, retries once on `whisper-large-v3`
- *   (10.3% WER) and picks the higher-confidence result.
+ *   (`avg_logprob < -0.80`), output scrubbed blank, or too many segments were rejected,
+ *   retries once on `whisper-large-v3` (10.3% WER) and picks the higher-confidence result.
  */
 @Singleton
 class GroqSttClient @Inject constructor(
@@ -112,10 +112,13 @@ class GroqSttClient @Inject constructor(
                 "Audio clip is too large (max 25 MB on free tier). Try a shorter recording."
             }
 
+            val startNs = System.nanoTime()
             val primary = executeTranscription(audioFile, trimmedKey, settings, settings.sttModel)
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 
             val shouldFallback = settings.adaptiveAccuracyFallback &&
                 settings.sttModel == SttModel.TURBO &&
+                elapsedMs < MAX_FALLBACK_BUDGET_MS &&
                 (primary.text.isBlank() || (primary.avgLogProb != null && primary.avgLogProb < LOW_CONFIDENCE_LOGPROB))
 
             if (!shouldFallback) {
@@ -282,13 +285,23 @@ class GroqSttClient @Inject constructor(
         }
 
         val avgConfidence = if (totalWeight > 0) logProbWeightedSum / totalWeight else null
+        val droppedFraction = if (sawNonEmptySegment && keptTexts.size < segments.length()) {
+            (segments.length() - keptTexts.size).toDouble() / segments.length().toDouble()
+        } else {
+            0.0
+        }
+        val effectiveConfidence = if (droppedFraction >= 0.5 && avgConfidence != null) {
+            minOf(avgConfidence, LOW_CONFIDENCE_LOGPROB - 0.05)
+        } else {
+            avgConfidence
+        }
         val joined = keptTexts.joinToString(" ").replace(MULTI_SPACE_REGEX, " ").trim()
         val finalText = when {
             joined.isNotEmpty() -> joined
             !sawNonEmptySegment -> SttHallucinationGuard.scrubStandalone(fallbackText, allowedLanguageCodes)
             else -> ""
         }
-        return finalText to avgConfidence
+        return finalText to effectiveConfidence
     }
 
     private fun friendlyHttpError(code: Int): String = when (code) {
@@ -307,13 +320,14 @@ class GroqSttClient @Inject constructor(
         const val MAX_RESPONSE_BYTES = 2L * 1024L * 1024L
         const val MAX_RETRIES = 1
         const val RETRY_DELAY_MS = 350L
+        const val MAX_FALLBACK_BUDGET_MS = 18_000L
 
         const val LOW_CONFIDENCE_LOGPROB = -0.80
-        // Moderate tightening catches background-music hallucinations while sparing confident quiet speech.
-        const val NO_SPEECH_DROP_THRESHOLD = 0.62
-        const val SILENT_LOGPROB_THRESHOLD = -0.65
-        const val HIGH_NO_SPEECH_THRESHOLD = 0.85
-        const val HIGH_NO_SPEECH_LOGPROB = -0.45
+        // Balanced thresholds block background-music hallucinations while sparing noisy fan/traffic speech.
+        const val NO_SPEECH_DROP_THRESHOLD = 0.72
+        const val SILENT_LOGPROB_THRESHOLD = -0.80
+        const val HIGH_NO_SPEECH_THRESHOLD = 0.88
+        const val HIGH_NO_SPEECH_LOGPROB = -0.50
         const val ARTIFACT_NO_SPEECH_THRESHOLD = 0.30
         const val MAX_COMPRESSION_RATIO = 2.8
 
@@ -323,15 +337,15 @@ class GroqSttClient @Inject constructor(
 }
 
 /**
- * Pure-Kotlin Whisper hallucination guard blocking background-music watermarks, pure music
- * tags, and unexpected CJK/Kana/Hangul/Cyrillic/Thai/Arabic script hallucinations when the
- * user has not selected those languages. Always preserves Latin and Devanagari (Hindi/Hinglish).
+ * Pure-Kotlin Whisper hallucination guard blocking background-music watermarks, music/noise
+ * tags, and unexpected CJK/Kana/Hangul/Cyrillic/Thai hallucinations when the user has not
+ * selected those languages. Always preserves Latin, Devanagari, and Urdu script (for Hindi/Hinglish).
  */
 internal object SttHallucinationGuard {
-    private val UNICODE_EDGE_PUNCT_REGEX = Regex("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}]+$")
+    private val UNICODE_EDGE_PUNCT_REGEX = Regex("^[^\\p{L}\\p{M}\\p{N}]+|[^\\p{L}\\p{M}\\p{N}]+$")
     private val MUSIC_BRACKET_REGEX = Regex("^\\s*(?:[\\[(（](?:music|singing|applause|laughter|silence|blank_audio|instrumental|audio|noise)[\\])）]|♪+|♫+|🎵+|🎶+)+\\s*$", RegexOption.IGNORE_CASE)
-    private val INLINE_MUSIC_SYMBOL_REGEX = Regex("[♪♫🎵🎶]+|\\[(?:music|singing|applause|blank_audio|silence)]", RegexOption.IGNORE_CASE)
-    private val UNEXPECTED_SCRIPT_REGEX = Regex("[\\u4E00-\\u9FFF\\u3400-\\u4DBF\\u3040-\\u30FF\\uAC00-\\uD7AF\\u1100-\\u11FF\\u0400-\\u04FF\\u0E00-\\u0E7F\\u0600-\\u06FF]")
+    private val INLINE_MUSIC_SYMBOL_REGEX = Regex("[♪♫🎵🎶]+|[\\[(（](?:music|singing|applause|laughter|silence|blank_audio|instrumental|audio|noise)[\\])）]", RegexOption.IGNORE_CASE)
+    private val UNEXPECTED_SCRIPT_REGEX = Regex("[\\u4E00-\\u9FFF\\u3400-\\u4DBF\\u3040-\\u30FF\\uAC00-\\uD7AF\\u1100-\\u11FF\\u0400-\\u04FF\\u0E00-\\u0E7F]")
 
     private val KNOWN_HALLUCINATIONS = setOf(
         "thank you for watching",
@@ -358,6 +372,13 @@ internal object SttHallucinationGuard {
         "チャンネル登録",
         "продолжение следует",
         "подписывайтесь на канал"
+    )
+
+    private val FOREIGN_WATERMARKS = setOf(
+        "谢谢观看", "感谢观看", "请不吝点赞", "订阅", "字幕由", "优优独播", "明镜与点点", "字幕制作",
+        "시청해 주셔서 감사합니다", "구독과 좋아요", "자막",
+        "ご視聴ありがとうございました", "チャンネル登録",
+        "продолжение следует", "подписывайтесь на канал", "amara.org", "www.mooji.org"
     )
 
     private val HALLUCINATION_SUBSTRINGS = listOf(
@@ -389,23 +410,25 @@ internal object SttHallucinationGuard {
         text.isNotBlank() && MUSIC_BRACKET_REGEX.matches(text)
 
     fun stripInlineMusicSymbols(text: String): String =
-        INLINE_MUSIC_SYMBOL_REGEX.replace(text, "").trim()
+        INLINE_MUSIC_SYMBOL_REGEX.replace(text, "").replace(Regex("\\s{2,}"), " ").trim()
 
     fun hasUnexpectedScript(text: String, allowedLanguageCodes: Set<String>): Boolean {
         if (text.isBlank()) return false
         val allowNonLatinForeign = allowedLanguageCodes.any {
-            it in setOf("zh", "ja", "ko", "ru", "th", "ar")
+            it in setOf("zh", "ja", "ko", "ru", "th")
         }
         if (allowNonLatinForeign) return false
         val unexpectedCount = UNEXPECTED_SCRIPT_REGEX.findAll(text).count()
         if (unexpectedCount == 0) return false
         val letterCount = text.count { it.isLetter() }.coerceAtLeast(1)
-        // Drop segments dominated by unexpected CJK/Hangul/Kana/Cyrillic/Thai/Arabic script.
-        return unexpectedCount >= 2 || (unexpectedCount.toDouble() / letterCount.toDouble()) >= 0.35
+        val ratio = unexpectedCount.toDouble() / letterCount.toDouble()
+        // Require dominance so a stray char inside a real sentence never erases the whole clip.
+        return ratio >= 0.55 || (unexpectedCount >= 3 && ratio >= 0.35)
     }
 
     fun scrubStandalone(text: String, allowedLanguageCodes: Set<String> = emptySet()): String {
-        if (isMusicOrNoiseTag(text) || isKnownHallucination(text) || hasUnexpectedScript(text, allowedLanguageCodes)) {
+        val normalized = text.lowercase(Locale.ROOT).replace(UNICODE_EDGE_PUNCT_REGEX, "").trim()
+        if (isMusicOrNoiseTag(text) || normalized in FOREIGN_WATERMARKS || hasUnexpectedScript(text, allowedLanguageCodes)) {
             return ""
         }
         return stripInlineMusicSymbols(text)

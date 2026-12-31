@@ -22,25 +22,27 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class TargetFieldSnapshot(
     val windowId: Int,
-    val packageName: String?
+    val packageName: String?,
+    val viewIdHash: Int = 0,
+    val inputType: Int = 0
 )
 
 /**
  * Hardened minimal-privilege AccessibilityService:
- * - Blocks password, visible-password, web-password, numeric-password, OTP/PIN/CVV/card fields,
- *   and known password-manager / authenticator packages.
- * - Captures a [TargetFieldSnapshot] (`windowId`, `packageName`) when recording starts so async
- *   inserts or Command Mode replacements never write into a different app/field after focus shifts.
+ * - Blocks password, visible-password, web-password, numeric-password, OTP/PIN/CVV/card/API-key/
+ *   seed-phrase fields, FlowVoice's own UI, and known password-manager / authenticator packages.
+ * - Captures a [TargetFieldSnapshot] (`windowId`, `packageName`, `viewIdHash`, `inputType`) when
+ *   recording starts so async inserts, retries, or Undo never write into a different field.
  * - Tracks exact IME screen top via [AccessibilityWindowInfo.TYPE_INPUT_METHOD].
  * - Filters empty-field placeholders (including WhatsApp's "Message" bug).
- * - Checks `node.refresh()` return value, normalizes backwards selection, handles
- *   `TransactionTooLargeException`, marks clipboard transcripts `EXTRA_IS_SENSITIVE`, clears
- *   fallback clipboard entries when empty or failed, and recycles nodes/windows on API < 33.
+ * - Uses tracked clipboard cleanup (never wipes fallback "Copied" transcripts), guards IPC calls
+ *   with `runCatching`, and recycles nodes/windows safely on API < 33.
  */
 class FlowVoiceAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val imeBoundsRect = Rect()
+    private var pendingClipboardRunnable: Runnable? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -86,6 +88,8 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        pendingClipboardRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingClipboardRunnable = null
         mainHandler.removeCallbacksAndMessages(null)
         clearState()
         super.onDestroy()
@@ -108,9 +112,12 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         val screenHeight = resources.displayMetrics.heightPixels
         try {
             for (win in windowList) {
-                if (win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && foundTop == null) {
-                    win.getBoundsInScreen(imeBoundsRect)
-                    val isRealKeyboard = imeBoundsRect.height() > (screenHeight * 0.14f) && imeBoundsRect.top > 0
+                val isIme = runCatching { win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }.getOrDefault(false)
+                if (isIme && foundTop == null) {
+                    val gotBounds = runCatching { win.getBoundsInScreen(imeBoundsRect) }.isSuccess
+                    val isRealKeyboard = gotBounds &&
+                        imeBoundsRect.height() > (screenHeight * 0.14f) &&
+                        imeBoundsRect.top > 0
                     if (isRealKeyboard) foundTop = imeBoundsRect.top
                 }
             }
@@ -124,18 +131,29 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
 
     private fun refreshFocusState(eventPackage: String?, sourceNode: AccessibilityNodeInfo?) {
         if (!eventPackage.isNullOrBlank()) {
-            if (isImeOrSystemChrome(eventPackage)) {
+            // Ignore keyboard / overlay chrome so tapping keys never hides the floating pill.
+            if (isImePackage(eventPackage)) {
                 return
             }
-            _activePackageName.value = if (eventPackage == packageName) null else eventPackage
+            // Leaving into FlowVoice UI or SystemUI should hide the pill instead of keeping stale focus.
+            if (eventPackage == packageName || isSystemOverlayChrome(eventPackage)) {
+                _activePackageName.value = null
+                _isTextInputFocused.value = false
+                return
+            }
+            _activePackageName.value = eventPackage
         }
 
         val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
         try {
             val candidate = focused ?: sourceNode
-            val candidatePkg = candidate?.packageName?.toString()
-            if (!candidatePkg.isNullOrBlank() && !isImeOrSystemChrome(candidatePkg)) {
-                _activePackageName.value = if (candidatePkg == packageName) null else candidatePkg
+            val candidatePkg = runCatching { candidate?.packageName?.toString() }.getOrNull()
+            if (!candidatePkg.isNullOrBlank() && !isImePackage(candidatePkg)) {
+                _activePackageName.value = if (candidatePkg == packageName || isSystemOverlayChrome(candidatePkg)) {
+                    null
+                } else {
+                    candidatePkg
+                }
             }
             _isTextInputFocused.value = isEditableNonSensitive(candidate)
         } finally {
@@ -144,35 +162,38 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun isEditableNonSensitive(node: AccessibilityNodeInfo?): Boolean {
-        if (node == null || !node.isEditable || node.isPassword) return false
-        val pkg = node.packageName?.toString().orEmpty().lowercase()
-        if (isSensitiveAppPackage(pkg)) return false
+        if (node == null) return false
+        return runCatching {
+            if (!node.isEditable || node.isPassword) return@runCatching false
+            val pkg = node.packageName?.toString().orEmpty().lowercase()
+            if (pkg == packageName.lowercase() || isSensitiveAppPackage(pkg)) return@runCatching false
 
-        // Reject visible/web/numeric password variations even if `isPassword` is false.
-        val inputType = node.inputType
-        val inputClass = inputType and InputType.TYPE_MASK_CLASS
-        val variation = inputType and InputType.TYPE_MASK_VARIATION
-        if (inputClass == InputType.TYPE_CLASS_TEXT && (
-                variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                    variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
-                    variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-                )
-        ) {
-            return false
-        }
-        if (inputClass == InputType.TYPE_CLASS_NUMBER &&
-            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        ) {
-            return false
-        }
+            // Reject visible/web/numeric password variations even if `isPassword` is false.
+            val inputType = node.inputType
+            val inputClass = inputType and InputType.TYPE_MASK_CLASS
+            val variation = inputType and InputType.TYPE_MASK_VARIATION
+            if (inputClass == InputType.TYPE_CLASS_TEXT && (
+                    variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                        variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                        variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                    )
+            ) {
+                return@runCatching false
+            }
+            if (inputClass == InputType.TYPE_CLASS_NUMBER &&
+                variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            ) {
+                return@runCatching false
+            }
 
-        val hintText = node.hintText?.toString().orEmpty().lowercase()
-        val contentDesc = node.contentDescription?.toString().orEmpty().lowercase()
-        val labelProbe = "$hintText $contentDesc"
-        if (labelProbe.isNotBlank() && SENSITIVE_FIELD_REGEX.containsMatchIn(labelProbe)) {
-            return false
-        }
-        return true
+            val hintText = node.hintText?.toString().orEmpty().lowercase()
+            val contentDesc = node.contentDescription?.toString().orEmpty().lowercase()
+            val labelProbe = "$hintText $contentDesc"
+            if (labelProbe.isNotBlank() && SENSITIVE_FIELD_REGEX.containsMatchIn(labelProbe)) {
+                return@runCatching false
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun isSensitiveAppPackage(pkg: String): Boolean {
@@ -186,22 +207,28 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
             pkg.contains("authenticator")
     }
 
-    private fun isImeOrSystemChrome(pkg: String): Boolean {
-        if (pkg == packageName) return true
+    private fun isImePackage(pkg: String): Boolean {
         val lower = pkg.lowercase()
-        return lower == "android" ||
-            lower == "com.android.systemui" ||
-            lower == "com.google.android.gms" ||
-            lower == "com.android.permissioncontroller" ||
-            lower == "com.miui.securitycenter" ||
-            lower == "com.samsung.android.app.cocktailbarservice" ||
-            lower.contains("inputmethod") ||
+        return lower.contains("inputmethod") ||
             lower.contains("honeyboard") ||
             lower.contains("swiftkey") ||
             lower.contains("gboard") ||
             lower.contains("samsung.android.icecone") ||
             lower.endsWith(".keyboard")
     }
+
+    private fun isSystemOverlayChrome(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower == "android" ||
+            lower == "com.android.systemui" ||
+            lower == "com.google.android.gms" ||
+            lower == "com.android.permissioncontroller" ||
+            lower == "com.miui.securitycenter" ||
+            lower == "com.samsung.android.app.cocktailbarservice"
+    }
+
+    private fun isImeOrSystemChrome(pkg: String): Boolean =
+        pkg == packageName || isImePackage(pkg) || isSystemOverlayChrome(pkg)
 
     /**
      * Extracts genuine user-entered text from an editable node, filtering out translucent
@@ -265,12 +292,37 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun snapshotOf(node: AccessibilityNodeInfo): TargetFieldSnapshot = TargetFieldSnapshot(
+        windowId = runCatching { node.windowId }.getOrDefault(-1),
+        packageName = runCatching { node.packageName?.toString() }.getOrNull(),
+        viewIdHash = runCatching { node.viewIdResourceName?.hashCode() ?: 0 }.getOrDefault(0),
+        inputType = runCatching { node.inputType }.getOrDefault(0)
+    )
+
+    private fun matchesSnapshot(node: AccessibilityNodeInfo, expected: TargetFieldSnapshot): Boolean {
+        val current = snapshotOf(node)
+        if (current.windowId != expected.windowId) return false
+        if (expected.packageName != null && current.packageName != expected.packageName) return false
+        if (expected.viewIdHash != 0 && current.viewIdHash != 0 && current.viewIdHash != expected.viewIdHash) return false
+        if (expected.inputType != 0 && current.inputType != 0 && current.inputType != expected.inputType) return false
+        return true
+    }
+
     private fun findFocusedOrFallbackEditable(): AccessibilityNodeInfo? {
         val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
         if (focused != null) {
             val refreshed = runCatching { focused.refresh() }.getOrDefault(false)
-            if (refreshed && isEditableNonSensitive(focused)) {
-                return focused
+            if (refreshed) {
+                val editable = runCatching { focused.isEditable }.getOrDefault(false)
+                if (editable) {
+                    // Never fall through to another field when focus is on a sensitive/password input!
+                    return if (isEditableNonSensitive(focused)) {
+                        focused
+                    } else {
+                        focused.recycleCompat()
+                        null
+                    }
+                }
             }
             focused.recycleCompat()
         }
@@ -281,23 +333,33 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         queue.add(root)
         var visited = 0
         var found: AccessibilityNodeInfo? = null
-        while (queue.isNotEmpty() && visited < MAX_FALLBACK_SCAN_NODES) {
-            val current = queue.removeFirst()
-            visited++
-            val isTarget = runCatching { current.isEditable && current.isFocused }.getOrDefault(false) &&
-                isEditableNonSensitive(current)
-            if (isTarget) {
-                found = current
-                break
+        try {
+            while (queue.isNotEmpty() && visited < MAX_FALLBACK_SCAN_NODES) {
+                val current = queue.removeFirst()
+                visited++
+                var keepCurrent = false
+                try {
+                    val isEditableFocused = runCatching { current.isEditable && current.isFocused }.getOrDefault(false)
+                    if (isEditableFocused) {
+                        if (isEditableNonSensitive(current)) {
+                            found = current
+                            keepCurrent = true
+                        }
+                        // Stop immediately on the focused editable (sensitive or not).
+                        break
+                    }
+                    val childCount = runCatching { current.childCount }.getOrDefault(0).coerceAtMost(32)
+                    for (i in 0 until childCount) {
+                        runCatching { current.getChild(i) }.getOrNull()?.let { queue.add(it) }
+                    }
+                } finally {
+                    if (!keepCurrent) current.recycleCompat()
+                }
             }
-            val childCount = runCatching { current.childCount }.getOrDefault(0).coerceAtMost(24)
-            for (i in 0 until childCount) {
-                runCatching { current.getChild(i) }.getOrNull()?.let { queue.add(it) }
+        } finally {
+            while (queue.isNotEmpty()) {
+                queue.removeFirst().recycleCompat()
             }
-            current.recycleCompat()
-        }
-        while (queue.isNotEmpty()) {
-            queue.removeFirst().recycleCompat()
         }
         return found
     }
@@ -307,13 +369,14 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         var title: String? = null
         try {
             for (win in windowList) {
+                val isAppWin = runCatching { win.type == AccessibilityWindowInfo.TYPE_APPLICATION }.getOrDefault(false)
                 val matches = if (targetWindowId != null) {
-                    win.id == targetWindowId
+                    runCatching { win.id == targetWindowId }.getOrDefault(false)
                 } else {
-                    win.isActive && win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+                    runCatching { win.isActive }.getOrDefault(false)
                 }
-                if (matches && win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                    title = win.title?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                if (isAppWin && matches) {
+                    title = runCatching { win.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
                     if (title != null) break
                 }
             }
@@ -326,7 +389,7 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun captureSessionContextNode(commandMode: Boolean): SessionContext {
-        val node = findFocusedOrFallbackEditable()
+        val node = runCatching { findFocusedOrFallbackEditable() }.getOrNull()
         if (node == null) {
             val fallbackPkg = _activePackageName.value
             return SessionContext(
@@ -338,14 +401,14 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
             )
         }
         return try {
-            val winId = node.windowId
-            val pkg = node.packageName?.toString()?.takeIf { it.isNotBlank() && !isImeOrSystemChrome(it) }
+            val snap = snapshotOf(node)
+            val pkg = snap.packageName?.takeIf { it.isNotBlank() && !isImeOrSystemChrome(it) }
                 ?: _activePackageName.value
-            val title = readWindowTitleFor(winId)
-            val real = extractRealText(node)
+            val title = readWindowTitleFor(snap.windowId.takeIf { it >= 0 })
+            val real = runCatching { extractRealText(node) }.getOrDefault("")
             val commandTarget = if (commandMode && real.isNotBlank() && real.length <= MAX_COMMAND_READ_CHARS) {
-                val rawStart = node.textSelectionStart
-                val rawEnd = node.textSelectionEnd
+                val rawStart = runCatching { node.textSelectionStart }.getOrDefault(-1)
+                val rawEnd = runCatching { node.textSelectionEnd }.getOrDefault(-1)
                 if (rawStart >= 0 && rawEnd >= 0 && rawStart != rawEnd) {
                     val lo = minOf(rawStart, rawEnd).coerceIn(0, real.length)
                     val hi = maxOf(rawStart, rawEnd).coerceIn(lo, real.length)
@@ -359,12 +422,12 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                 null
             }
             val beforeCursor = if (!commandMode && real.isNotBlank()) {
-                extractBeforeCursor(node, real, MAX_CLAUSE_CONTEXT_CHARS)
+                runCatching { extractBeforeCursor(node, real, MAX_CLAUSE_CONTEXT_CHARS) }.getOrNull()
             } else {
                 null
             }
             SessionContext(
-                snapshot = TargetFieldSnapshot(windowId = winId, packageName = node.packageName?.toString()),
+                snapshot = snap,
                 commandTarget = commandTarget,
                 beforeCursor = beforeCursor,
                 activePackage = pkg,
@@ -458,13 +521,8 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
     ): Boolean {
         val node = findFocusedOrFallbackEditable() ?: return false
         try {
-            if (expectedTarget != null) {
-                val currentPkg = node.packageName?.toString()
-                if (node.windowId != expectedTarget.windowId ||
-                    (expectedTarget.packageName != null && currentPkg != expectedTarget.packageName)
-                ) {
-                    return false
-                }
+            if (expectedTarget != null && !matchesSnapshot(node, expectedTarget)) {
+                return false
             }
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, previousText)
@@ -478,11 +536,43 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, previousText.length)
                 }
                 runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
+                return true
             }
-            return ok
+            // WebView/Chrome fallback: select all and paste previousText.
+            val currentLen = runCatching { extractRealText(node).length }.getOrDefault(0)
+            if (currentLen > 0) {
+                val selAllArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, currentLen)
+                }
+                val selectedAll = runCatching {
+                    node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selAllArgs)
+                }.getOrDefault(false)
+                if (!selectedAll) return false
+            }
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val setOk = runCatching { clipboard.setPrimaryClip(buildSensitiveClip(previousText)) }.isSuccess
+            if (!setOk) return false
+            val pasted = runCatching { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) }.getOrDefault(false)
+            if (pasted) {
+                scheduleClipboardClear(clipboard, CLIPBOARD_RESTORE_DELAY_MS)
+            } else {
+                clearClipboard(clipboard)
+            }
+            return pasted
         } finally {
             node.recycleCompat()
         }
+    }
+
+    private fun scheduleClipboardClear(clipboard: ClipboardManager, delayMs: Long) {
+        pendingClipboardRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            pendingClipboardRunnable = null
+            clearClipboard(clipboard)
+        }
+        pendingClipboardRunnable = r
+        mainHandler.postDelayed(r, delayMs)
     }
 
     private fun writeText(
@@ -495,20 +585,20 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         val node = findFocusedOrFallbackEditable()
             ?: return WriteOutcome(WriteResult.FAILED, null)
         try {
-            // Prevent cross-app TOCTOU paste or destructive Command Mode overwrite if focus moved.
-            if (expectedTarget != null) {
-                val currentPkg = node.packageName?.toString()
-                if (node.windowId != expectedTarget.windowId ||
-                    (expectedTarget.packageName != null && currentPkg != expectedTarget.packageName)
-                ) {
-                    return WriteOutcome(WriteResult.TARGET_CHANGED, null)
-                }
+            // Prevent cross-app or cross-field TOCTOU paste if focus moved inside the same window.
+            if (expectedTarget != null && !matchesSnapshot(node, expectedTarget)) {
+                return WriteOutcome(WriteResult.TARGET_CHANGED, null)
             }
 
-            val existing = extractRealText(node)
+            val existing = runCatching { extractRealText(node) }.getOrDefault("")
+            if (replaceRange != null && (replaceRange.first < 0 || replaceRange.last >= existing.length)) {
+                return WriteOutcome(WriteResult.FAILED, null)
+            }
+
             val updated: String
             val cursorPos: Int
-            if (replaceRange != null && replaceRange.first >= 0 && replaceRange.last < existing.length) {
+            var pasteText = text
+            if (replaceRange != null) {
                 val before = existing.substring(0, replaceRange.first)
                 val after = existing.substring(replaceRange.last + 1)
                 updated = before + text + after
@@ -520,8 +610,8 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                 updated = text
                 cursorPos = text.length
             } else {
-                val rawStart = node.textSelectionStart
-                val rawEnd = node.textSelectionEnd
+                val rawStart = runCatching { node.textSelectionStart }.getOrDefault(-1)
+                val rawEnd = runCatching { node.textSelectionEnd }.getOrDefault(-1)
                 val selStart: Int
                 val selEnd: Int
                 if (rawStart < 0 && rawEnd < 0) {
@@ -537,6 +627,7 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                 val before = existing.substring(0, selStart)
                 val after = existing.substring(selEnd)
                 val insertion = joinWithSmartSpace(before, text)
+                pasteText = insertion
                 updated = before + insertion + after
                 cursorPos = before.length + insertion.length
             }
@@ -557,7 +648,7 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
             }
 
             // Fallback for WebViews / Chrome / custom editors that reject ACTION_SET_TEXT.
-            if (replaceRange != null && replaceRange.first >= 0 && replaceRange.last < existing.length) {
+            if (replaceRange != null) {
                 val selRangeArgs = Bundle().apply {
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, replaceRange.first)
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, replaceRange.last + 1)
@@ -574,26 +665,17 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                 val selectedAll = runCatching {
                     node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectAllArgs)
                 }.getOrDefault(false)
-                // Refuse to duplicate an entire document if we couldn't select all first.
                 if (!selectedAll) return WriteOutcome(WriteResult.FAILED, null)
             }
 
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val previousClip = runCatching { clipboard.primaryClip }.getOrNull()
-            val transcriptClip = buildSensitiveClip(text)
-            val setClipOk = runCatching { clipboard.setPrimaryClip(transcriptClip) }.isSuccess
+            val setClipOk = runCatching { clipboard.setPrimaryClip(buildSensitiveClip(pasteText)) }.isSuccess
             if (!setClipOk) return WriteOutcome(WriteResult.FAILED, null)
 
             val pasted = runCatching { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) }.getOrDefault(false)
-            if (pasted && previousClip != null) {
-                mainHandler.postDelayed(
-                    { runCatching { clipboard.setPrimaryClip(previousClip) } },
-                    CLIPBOARD_RESTORE_DELAY_MS
-                )
-            } else {
-                // Never leave transient fallback text lingering indefinitely on the global clipboard.
-                val delayMs = if (pasted) CLIPBOARD_RESTORE_DELAY_MS else 0L
-                mainHandler.postDelayed({ clearClipboard(clipboard) }, delayMs)
+            if (pasted) {
+                // Only clear clipboard after a successful paste; on FAILED the caller copies text for manual paste.
+                scheduleClipboardClear(clipboard, CLIPBOARD_RESTORE_DELAY_MS)
             }
             return WriteOutcome(
                 result = if (pasted) WriteResult.INSERTED else WriteResult.FAILED,
@@ -646,11 +728,11 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         private const val CLIPBOARD_RESTORE_DELAY_MS = 800L
         private const val MAX_CLAUSE_CONTEXT_CHARS = 80
         private const val MAX_COMMAND_READ_CHARS = 12_000
-        private const val MAX_FALLBACK_SCAN_NODES = 60
+        private const val MAX_FALLBACK_SCAN_NODES = 120
         private const val COMPAT_HINT_TEXT_KEY =
             "androidx.view.accessibility.AccessibilityNodeInfoCompat.HINT_TEXT_KEY"
         private val SENSITIVE_FIELD_REGEX = Regex(
-            "\\b(password|passcode|otp|one[-\\s]?time|2fa|totp|cvv|cvc|pin|ssn|card\\s*number|security\\s*code|secret\\s*key|recovery\\s*phrase)\\b",
+            "\\b(password|passcode|passphrase|otp|one[-\\s]?time|2fa|totp|cvv|cvc|pin|ssn|card\\s*number|security\\s*code|secret\\s*key|api\\s*key|private\\s*key|seed\\s*phrase|mnemonic|recovery\\s*(?:phrase|code)|auth\\s*token|access\\s*token)\\b",
             RegexOption.IGNORE_CASE
         )
         private val SENSITIVE_PACKAGES = setOf(

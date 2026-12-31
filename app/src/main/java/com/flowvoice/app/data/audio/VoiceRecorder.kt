@@ -45,6 +45,7 @@ class VoiceRecorder @Inject constructor(
     private val lock = Any()
 
     private var activeSession: ActiveSession? = null
+    @Volatile private var lastReleasingThread: Thread? = null
     private var nextSessionId = 1L
 
     private val _amplitude = MutableStateFlow(0f)
@@ -60,67 +61,76 @@ class VoiceRecorder @Inject constructor(
         val focusRequest: AudioFocusRequest?,
         val keepRunning: AtomicBoolean = AtomicBoolean(true),
         val canceled: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var writeFailed: Boolean = false,
+        @Volatile var readError: Int = 0,
         @Volatile var rawPeakRms: Double = 0.0,
         @Volatile var thread: Thread? = null
     )
 
     @SuppressLint("MissingPermission")
-    fun start(): Result<Long> = synchronized(lock) {
-        if (activeSession != null) {
-            return@synchronized Result.failure(IllegalStateException("Recording is already in progress."))
+    fun start(): Result<Long> {
+        // Wait briefly for a just-canceled session's writer thread to release AudioRecord on OEM HALs.
+        val prev = lastReleasingThread
+        if (prev != null && prev.isAlive) {
+            runCatching { prev.join(600L) }
         }
-
-        val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
-        if (minBuffer <= 0) {
-            return@synchronized Result.failure(IllegalStateException("Microphone is unavailable on this device."))
-        }
-
-        val bufferSize = max(minBuffer * 2, MIN_BUFFER_BYTES)
-        val file = File(context.cacheDir, "$TEMP_PREFIX${System.currentTimeMillis()}_${nextSessionId}.wav")
-        var recorder: AudioRecord? = null
-        var focusRequest: AudioFocusRequest? = null
-
-        return@synchronized runCatching {
-            val rec = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                SAMPLE_RATE,
-                CHANNEL_CONFIG,
-                AUDIO_FORMAT,
-                bufferSize
-            )
-            recorder = rec
-            check(rec.state == AudioRecord.STATE_INITIALIZED) {
-                "Could not initialize the microphone."
+        return synchronized(lock) {
+            if (activeSession != null) {
+                return@synchronized Result.failure(IllegalStateException("Recording is already in progress."))
             }
 
-            focusRequest = requestTransientAudioFocus()
-            rec.startRecording()
-            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                "Microphone is currently in use by another app or call."
+            val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
+            if (minBuffer <= 0) {
+                return@synchronized Result.failure(IllegalStateException("Microphone is unavailable on this device."))
             }
 
-            val sessionId = nextSessionId++
-            val session = ActiveSession(
-                id = sessionId,
-                recorder = rec,
-                file = file,
-                focusRequest = focusRequest
-            )
-            activeSession = session
-            _amplitude.value = 0f
-            _reachedLimit.value = false
+            val bufferSize = max(minBuffer * 2, MIN_BUFFER_BYTES)
+            val file = File(context.cacheDir, "$TEMP_PREFIX${System.currentTimeMillis()}_${nextSessionId}.wav")
+            var recorder: AudioRecord? = null
+            var focusRequest: AudioFocusRequest? = null
 
-            val thread = Thread({ writeWavStream(session) }, "flowvoice-recorder-$sessionId").apply {
-                priority = Thread.MAX_PRIORITY - 1
-                start()
+            runCatching {
+                val rec = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    SAMPLE_RATE,
+                    CHANNEL_CONFIG,
+                    AUDIO_FORMAT,
+                    bufferSize
+                )
+                recorder = rec
+                check(rec.state == AudioRecord.STATE_INITIALIZED) {
+                    "Could not initialize the microphone."
+                }
+
+                focusRequest = requestTransientAudioFocus()
+                rec.startRecording()
+                check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    "Microphone is currently in use by another app or call."
+                }
+
+                val sessionId = nextSessionId++
+                val session = ActiveSession(
+                    id = sessionId,
+                    recorder = rec,
+                    file = file,
+                    focusRequest = focusRequest
+                )
+                activeSession = session
+                _amplitude.value = 0f
+                _reachedLimit.value = false
+
+                val thread = Thread({ writeWavStream(session) }, "flowvoice-recorder-$sessionId").apply {
+                    priority = Thread.MAX_PRIORITY - 1
+                    start()
+                }
+                session.thread = thread
+                sessionId
+            }.onFailure {
+                runCatching { recorder?.stop() }
+                runCatching { recorder?.release() }
+                abandonAudioFocus(focusRequest)
+                file.delete()
             }
-            session.thread = thread
-            sessionId
-        }.onFailure {
-            runCatching { recorder?.stop() }
-            runCatching { recorder?.release() }
-            abandonAudioFocus(focusRequest)
-            file.delete()
         }
     }
 
@@ -147,9 +157,23 @@ class VoiceRecorder @Inject constructor(
         _amplitude.value = 0f
         _reachedLimit.value = false
 
-        if (!joined || session.canceled.get()) {
-            session.file.delete()
+        if (!joined) {
+            // Let writeWavStream's finally block delete the file once it unwinds (avoids concurrent I/O).
+            session.canceled.set(true)
+            lastReleasingThread = session.thread
             return@withContext Result.failure(IllegalStateException("Microphone did not stop cleanly. Try again."))
+        }
+        if (session.canceled.get()) {
+            session.file.delete()
+            return@withContext Result.failure(IllegalStateException("Recording was canceled."))
+        }
+        if (session.writeFailed) {
+            session.file.delete()
+            return@withContext Result.failure(IllegalStateException("Could not save audio. Check free storage."))
+        }
+        if (session.readError < 0 && session.file.length() - WAV_HEADER_BYTES < MIN_AUDIO_BYTES) {
+            session.file.delete()
+            return@withContext Result.failure(IllegalStateException("Microphone was interrupted. Please try again."))
         }
 
         val validFile = session.file
@@ -179,11 +203,14 @@ class VoiceRecorder @Inject constructor(
             activeSession = null
             current.canceled.set(true)
             current.keepRunning.set(false)
+            lastReleasingThread = current.thread
             current
         }
-        // Non-blocking teardown: stop() unblocks read(); recording thread deletes file & releases HAL safely.
-        runCatching { session.recorder.stop() }
-        abandonAudioFocus(session.focusRequest)
+        // Teardown off caller's thread so OEM AudioRecord HAL stalls never trigger main-thread ANR.
+        Thread({
+            runCatching { session.recorder.stop() }
+            abandonAudioFocus(session.focusRequest)
+        }, "flowvoice-rec-cancel").apply { isDaemon = true; start() }
         _amplitude.value = 0f
         _reachedLimit.value = false
     }
@@ -204,7 +231,8 @@ class VoiceRecorder @Inject constructor(
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(attrs)
             .build()
-        return if (runCatching { audioManager.requestAudioFocus(request) }.isSuccess) request else null
+        val result = runCatching { audioManager.requestAudioFocus(request) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        return if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) request else null
     }
 
     private fun abandonAudioFocus(request: AudioFocusRequest?) {
@@ -242,6 +270,7 @@ class VoiceRecorder @Inject constructor(
                         }
                         _amplitude.value = smoothed
                     } else if (read < 0) {
+                        session.readError = read
                         break
                     }
                 }
@@ -273,6 +302,7 @@ class VoiceRecorder @Inject constructor(
             }
         } catch (_: Exception) {
             writeFailed = true
+            session.writeFailed = true
         } finally {
             runCatching { recorder.release() }
             if (session.canceled.get() || writeFailed) {
@@ -288,8 +318,8 @@ class VoiceRecorder @Inject constructor(
 
     /**
      * Streaming two-pass 80 Hz high-pass filter + peak normalizer toward -6 dBFS (max 6× gain,
-     * zero clipping, zero frame trim). Strips wind/traffic/DC rumble so quiet speech gets boosted
-     * cleanly without holding whole WAV files in RAM or corrupting the source on failure.
+     * zero clipping, zero frame trim). Carries odd read bytes cleanly across chunks so 16-bit
+     * PCM samples can never become byte-shifted into static.
      */
     private fun normalizeWavStreaming(file: File) {
         val totalSize = file.length()
@@ -297,17 +327,19 @@ class VoiceRecorder @Inject constructor(
         val pcmBytes = totalSize - WAV_HEADER_BYTES
         if (pcmBytes < 2L) return
 
-        val buf = ByteArray(STREAM_BUFFER_BYTES)
+        val buf = ByteArray(STREAM_BUFFER_BYTES + 1)
         var maxAbsSample = 0
         var prevX = 0f
         var prevY = 0f
+        var carry = 0
 
         file.inputStream().use { input ->
             if (skipFully(input, WAV_HEADER_BYTES.toLong()) < WAV_HEADER_BYTES) return
             while (true) {
-                val read = input.read(buf)
+                val read = input.read(buf, carry, STREAM_BUFFER_BYTES)
                 if (read <= 0) break
-                val evenLen = read and 1.inv()
+                val available = carry + read
+                val evenLen = available and 1.inv()
                 var i = 0
                 while (i + 1 < evenLen) {
                     val x = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toFloat()
@@ -318,6 +350,8 @@ class VoiceRecorder @Inject constructor(
                     if (a > maxAbsSample) maxAbsSample = a
                     i += 2
                 }
+                carry = available - evenLen
+                if (carry == 1) buf[0] = buf[evenLen]
             }
         }
 
@@ -333,14 +367,16 @@ class VoiceRecorder @Inject constructor(
             var writtenPcmBytes = 0L
             prevX = 0f
             prevY = 0f
+            carry = 0
             file.inputStream().use { input ->
                 if (skipFully(input, WAV_HEADER_BYTES.toLong()) < WAV_HEADER_BYTES) return
                 tempFile.outputStream().use { out ->
                     out.write(buildWavHeader(pcmBytes))
                     while (true) {
-                        val read = input.read(buf)
+                        val read = input.read(buf, carry, STREAM_BUFFER_BYTES)
                         if (read <= 0) break
-                        val evenLen = read and 1.inv()
+                        val available = carry + read
+                        val evenLen = available and 1.inv()
                         var i = 0
                         while (i + 1 < evenLen) {
                             val x = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toFloat()
@@ -357,13 +393,15 @@ class VoiceRecorder @Inject constructor(
                             out.write(buf, 0, evenLen)
                             writtenPcmBytes += evenLen
                         }
+                        carry = available - evenLen
+                        if (carry == 1) buf[0] = buf[evenLen]
                     }
                 }
             }
             if (writtenPcmBytes > 0L) {
                 patchWavHeader(tempFile, writtenPcmBytes)
                 if (!tempFile.renameTo(file)) {
-                    tempFile.copyTo(file, overwrite = true)
+                    // Only discard tempFile; keep uncorrupted original if rename fails on low disk.
                     tempFile.delete()
                 }
             } else {

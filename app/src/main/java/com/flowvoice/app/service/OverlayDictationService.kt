@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.LayoutTransition
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -91,6 +92,7 @@ import kotlin.math.sin
  * - Self-drawing animated emerald checkmark on insert/copy
  * - Full keyboard dodge via [FlowVoiceAccessibilityService.keyboardTopPx] & 0% CPU when hidden
  */
+@SuppressLint("RtlHardcoded")
 @AndroidEntryPoint
 class OverlayDictationService : Service() {
 
@@ -123,6 +125,7 @@ class OverlayDictationService : Service() {
     private var resetJob: Job? = null
     private var hideDebounceJob: Job? = null
     private var longPressJob: Job? = null
+    private var startingWatchdogJob: Job? = null
     private var snapAnimator: ValueAnimator? = null
     private var keyboardAnimator: ValueAnimator? = null
 
@@ -244,6 +247,7 @@ class OverlayDictationService : Service() {
         resetJob?.cancel()
         hideDebounceJob?.cancel()
         longPressJob?.cancel()
+        startingWatchdogJob?.cancel()
         cancelAnimators()
 
         brandMark?.setRunning(false)
@@ -381,12 +385,14 @@ class OverlayDictationService : Service() {
                 .scaleY(0.78f)
                 .setDuration(150L)
                 .withEndAction {
-                    view.visibility = View.GONE
-                    brandMark?.setRunning(false)
-                    liveDot?.setRunning(false)
-                    waveformView?.setMode(DynamicWaveView.Mode.OFF)
-                    pillBody?.setAnimated(false)
-                    removeDismissTarget()
+                    if (pillState == PillState.IDLE && !isShowingFeedback) {
+                        view.visibility = View.GONE
+                        brandMark?.setRunning(false)
+                        liveDot?.setRunning(false)
+                        waveformView?.setMode(DynamicWaveView.Mode.OFF)
+                        pillBody?.setAnimated(false)
+                        removeDismissTarget()
+                    }
                 }
                 .start()
         }
@@ -606,16 +612,21 @@ class OverlayDictationService : Service() {
         var activePointerId = MotionEvent.INVALID_POINTER_ID
         var moved = false
         var longPressed = false
+        var downOnUndo = false
+        var downState = PillState.IDLE
 
         shell.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     cancelAnimators()
+                    shell.animate().cancel()
                     activePointerId = event.getPointerId(0)
+                    downOnUndo = isTapOnUndoButton(event.rawX, event.rawY)
+                    downState = pillState
 
                     val (screenW, _) = getScreenBounds()
                     val viewW = if (shell.width > 0) shell.width else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
-                    val currentScreenX = if (params.gravity and Gravity.END == Gravity.END) {
+                    val currentScreenX = if (params.gravity and Gravity.RIGHT == Gravity.RIGHT) {
                         screenW - viewW - params.x
                     } else {
                         params.x
@@ -640,11 +651,11 @@ class OverlayDictationService : Service() {
                         .setInterpolator(DecelerateInterpolator(2f))
                         .start()
 
-                    if (pillState == PillState.IDLE) {
+                    if (pillState == PillState.IDLE && !isShowingFeedback && !downOnUndo) {
                         longPressJob?.cancel()
                         longPressJob = scope.launch {
                             delay(LONG_PRESS_MS)
-                            if (isActive && !moved && pillState == PillState.IDLE) {
+                            if (isActive && !moved && pillState == PillState.IDLE && !isShowingFeedback) {
                                 longPressed = true
                                 body.setPressedHighlight(false)
                                 shell.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -666,7 +677,7 @@ class OverlayDictationService : Service() {
                         moved = true
                         isDragging = true
                         longPressJob?.cancel()
-                        params.gravity = Gravity.TOP or Gravity.START
+                        params.gravity = Gravity.TOP or Gravity.LEFT
                         springScale(body, 1.06f)
                         showDismissTarget()
                     }
@@ -680,11 +691,12 @@ class OverlayDictationService : Service() {
                         val viewW = if (shell.width > 0) shell.width else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
                         val viewH = if (shell.height > 0) shell.height else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
 
+                        // Overlay window omits FLAG_LAYOUT_IN_SCREEN, so params.y=0 starts at insets.top.
                         val maxX = (screenW - viewW).coerceAtLeast(0)
-                        val minY = insets.top + dp(VERTICAL_MARGIN_DP) - pad
+                        val minY = dp(VERTICAL_MARGIN_DP) - pad
                         val bottomLimit = lastKeyboardTop?.let {
-                            it - viewH + pad - dp(KEYBOARD_GAP_DP)
-                        } ?: (screenH - insets.bottom - viewH + pad - dp(VERTICAL_MARGIN_DP))
+                            it - insets.top - viewH + pad - dp(KEYBOARD_GAP_DP)
+                        } ?: (screenH - insets.top - insets.bottom - viewH + pad - dp(VERTICAL_MARGIN_DP))
                         val maxY = bottomLimit.coerceAtLeast(minY)
 
                         params.x = (startScreenX + dx).coerceIn(0, maxX)
@@ -694,7 +706,7 @@ class OverlayDictationService : Service() {
                         val centerX = params.x + viewW / 2f
                         val centerY = params.y + viewH / 2f
                         val dismissCenterX = screenW / 2f
-                        val dismissCenterY = screenH - insets.bottom - dp(DISMISS_BOTTOM_MARGIN_DP) - dp(DISMISS_SIZE_DP / 2)
+                        val dismissCenterY = (screenH - insets.top - insets.bottom - dp(DISMISS_BOTTOM_MARGIN_DP) - dp(DISMISS_SIZE_DP / 2)).toFloat()
                         val hovering = lastKeyboardTop == null &&
                             hypot(centerX - dismissCenterX, centerY - dismissCenterY) < dp(DISMISS_MAGNET_DP)
                         if (hovering != isOverDismiss) {
@@ -727,12 +739,13 @@ class OverlayDictationService : Service() {
                     } else if (!longPressed && event.actionMasked == MotionEvent.ACTION_UP) {
                         shell.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         shell.performClick()
-                        if (isTapOnUndoButton(event.rawX, event.rawY)) {
-                            performUndoLastInsert()
-                        } else {
-                            handleTap()
+                        when {
+                            downOnUndo -> if (pendingUndo != null) performUndoLastInsert()
+                            downState == PillState.RETRY && pillState != PillState.RETRY -> Unit
+                            else -> handleTap()
                         }
                     }
+                    downOnUndo = false
                     true
                 }
 
@@ -772,9 +785,9 @@ class OverlayDictationService : Service() {
         val viewW = if (view.width > 0) view.width else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
         val viewH = if (view.height > 0) view.height else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
 
-        val minY = insets.top + dp(VERTICAL_MARGIN_DP) - pad
-        val fullMaxY = (screenH - insets.bottom - viewH + pad - dp(VERTICAL_MARGIN_DP)).coerceAtLeast(minY)
-        val activeMaxY = (lastKeyboardTop?.let { it - viewH + pad - dp(KEYBOARD_GAP_DP) } ?: fullMaxY)
+        val minY = dp(VERTICAL_MARGIN_DP) - pad
+        val fullMaxY = (screenH - insets.top - insets.bottom - viewH + pad - dp(VERTICAL_MARGIN_DP)).coerceAtLeast(minY)
+        val activeMaxY = (lastKeyboardTop?.let { it - insets.top - viewH + pad - dp(KEYBOARD_GAP_DP) } ?: fullMaxY)
             .coerceIn(minY, fullMaxY)
         val clampedY = params.y.coerceIn(minY, activeMaxY)
 
@@ -804,7 +817,7 @@ class OverlayDictationService : Service() {
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     if (snapAnimator === animation) {
-                        params.gravity = Gravity.TOP or if (dockedLeft) Gravity.START else Gravity.END
+                        params.gravity = Gravity.TOP or if (dockedLeft) Gravity.LEFT else Gravity.RIGHT
                         params.x = 0
                         params.y = clampedY
                         safeUpdateLayout(view, params)
@@ -817,7 +830,7 @@ class OverlayDictationService : Service() {
     }
 
     private fun applyDockedParams(params: WindowManager.LayoutParams, viewHeight: Int, kbTop: Int?) {
-        params.gravity = Gravity.TOP or if (dockedLeft) Gravity.START else Gravity.END
+        params.gravity = Gravity.TOP or if (dockedLeft) Gravity.LEFT else Gravity.RIGHT
         params.x = 0
         params.y = computeDockedY(viewHeight, kbTop)
     }
@@ -826,12 +839,12 @@ class OverlayDictationService : Service() {
         val (_, screenH) = getScreenBounds()
         val insets = getSafeInsets()
         val pad = dp(SHADOW_PAD_DP)
-        val minY = insets.top + dp(VERTICAL_MARGIN_DP) - pad
-        val fullMaxY = (screenH - insets.bottom - viewHeight + pad - dp(VERTICAL_MARGIN_DP)).coerceAtLeast(minY)
+        val minY = dp(VERTICAL_MARGIN_DP) - pad
+        val fullMaxY = (screenH - insets.top - insets.bottom - viewHeight + pad - dp(VERTICAL_MARGIN_DP)).coerceAtLeast(minY)
         val preferredY = (minY + ((fullMaxY - minY) * yFraction)).toInt().coerceIn(minY, fullMaxY)
         if (kbTop == null) return preferredY
 
-        val aboveKeyboardY = (kbTop - viewHeight + pad - dp(KEYBOARD_GAP_DP)).coerceAtLeast(minY)
+        val aboveKeyboardY = (kbTop - insets.top - viewHeight + pad - dp(KEYBOARD_GAP_DP)).coerceAtLeast(minY)
         return minOf(preferredY, aboveKeyboardY)
     }
 
@@ -1050,7 +1063,18 @@ class OverlayDictationService : Service() {
 
     private fun beginRecordingSession(commandMode: Boolean) {
         if (pillState != PillState.IDLE) return
-        val sessionCtx = FlowVoiceAccessibilityService.captureSessionContext(commandMode)
+        pillShell?.animate()?.cancel()
+        val sessionCtx = runCatching {
+            FlowVoiceAccessibilityService.captureSessionContext(commandMode)
+        }.getOrElse {
+            FlowVoiceAccessibilityService.SessionContext(
+                snapshot = null,
+                commandTarget = null,
+                beforeCursor = null,
+                activePackage = null,
+                windowTitle = null
+            )
+        }
         val commandTarget = sessionCtx.commandTarget
 
         isCommandRecording = commandMode && commandTarget != null
@@ -1092,13 +1116,34 @@ class OverlayDictationService : Service() {
         pillShell?.contentDescription = "Starting microphone…"
         playTransitionPop()
 
+        startingWatchdogJob?.cancel()
+        startingWatchdogJob = scope.launch {
+            delay(STARTING_TIMEOUT_MS)
+            if (isActive && pillState == PillState.STARTING) {
+                pillState = PillState.IDLE
+                isCommandRecording = false
+                commandExistingText = null
+                commandReplaceRange = null
+                pendingTargetSnapshot = null
+                pendingBeforeCursor = null
+                pendingActivePackage = null
+                pendingWindowTitle = null
+                showFeedbackPill("Mic busy", isSuccess = false)
+            }
+        }
+
         scope.launch(Dispatchers.IO) {
+            // Play chime and wait before opening the mic so it never bleeds into the WAV.
+            if (settings.soundCuesEnabled) soundCuePlayer.playStartAndWait()
+            if (!isActive || pillState != PillState.STARTING) return@launch
             val startResult = voiceRecorder.start()
             if (!isActive) {
                 startResult.onSuccess { voiceRecorder.cancel(it) }
                 return@launch
             }
             scope.launch {
+                startingWatchdogJob?.cancel()
+                startingWatchdogJob = null
                 startResult
                     .onSuccess { sessionId ->
                         if (!isActive || pillState != PillState.STARTING) {
@@ -1121,7 +1166,6 @@ class OverlayDictationService : Service() {
                             HapticFeedbackConstants.VIRTUAL_KEY
                         }
                         pillShell?.performHapticFeedback(haptic)
-                        if (settings.soundCuesEnabled) soundCuePlayer.playStart()
                         playTransitionPop()
                         startTimerAndAmplitude(tag)
                     }
@@ -1145,11 +1189,12 @@ class OverlayDictationService : Service() {
         timerJob?.cancel()
         limitJob?.cancel()
         ampJob?.cancel()
+        startingWatchdogJob?.cancel()
+        startingWatchdogJob = null
         liveDot?.setRunning(false)
         pillBody?.setAmplitude(0f)
 
         val settings = secureKeyStore.loadSettings()
-        if (settings.soundCuesEnabled) soundCuePlayer.playStop()
 
         val sessionId = activeSessionId
         activeSessionId = null
@@ -1181,7 +1226,10 @@ class OverlayDictationService : Service() {
         playTransitionPop()
 
         scope.launch {
-            val audioFile = voiceRecorder.stop(sessionId)
+            val stopResult = voiceRecorder.stop(sessionId)
+            // Play stop chime only after AudioRecord has stopped so it never lands in the WAV.
+            if (settings.soundCuesEnabled) soundCuePlayer.playStop()
+            val audioFile = stopResult
                 .getOrElse { error ->
                     pillState = PillState.IDLE
                     showFeedbackPill(shortErrorLabel(error.message, fallback = "Too short"), isSuccess = false)
@@ -2015,6 +2063,7 @@ class OverlayDictationService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val HIDE_DEBOUNCE_MS = 280L
         private const val LONG_PRESS_MS = 500L
+        private const val STARTING_TIMEOUT_MS = 4_000L
         private const val SNAP_DURATION_MS = 250L
         private const val KEYBOARD_SHIFT_MS = 180L
         private const val FEEDBACK_HOLD_MS = 1_450L

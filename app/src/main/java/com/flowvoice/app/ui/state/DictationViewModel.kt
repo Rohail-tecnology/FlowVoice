@@ -23,7 +23,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 data class DictationUiState(
@@ -63,15 +65,23 @@ class DictationViewModel @Inject constructor(
 
     private var timerJob: Job? = null
     private var limitJob: Job? = null
-    private var pendingRetryFile: File? = null
-    private var activeSessionId: Long? = null
+    private val isStarting = AtomicBoolean(false)
+    @Volatile private var pendingRetryFile: File? = null
+    @Volatile private var activeSessionId: Long? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             voiceRecorder.pruneStaleFiles()
             localAudioVault.prune()
             val hasKey = secureKeyStore.hasApiKey()
-            _uiState.update { it.copy(hasApiKey = hasKey) }
+            _uiState.update { state ->
+                val onboardingDone = state.hasCompletedOnboarding ||
+                    (hasKey && state.history.isNotEmpty())
+                if (onboardingDone && !state.hasCompletedOnboarding) {
+                    secureKeyStore.setOnboardingCompleted(true)
+                }
+                state.copy(hasApiKey = hasKey, hasCompletedOnboarding = onboardingDone)
+            }
         }
         viewModelScope.launch {
             repository.observeHistory().collect { items ->
@@ -97,7 +107,7 @@ class DictationViewModel @Inject constructor(
 
     fun toggleRecording() {
         val state = _uiState.value
-        if (state.isTranscribing) return
+        if (state.isTranscribing || isStarting.get()) return
         if (state.isRecording) {
             stopAndTranscribe()
         } else {
@@ -133,25 +143,30 @@ class DictationViewModel @Inject constructor(
     }
 
     private fun startRecording() {
+        if (!isStarting.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
-            if (!secureKeyStore.hasApiKey()) {
-                _uiState.update { it.copy(hasApiKey = false, errorMessage = "Add your Groq API key in Studio before recording.") }
-                return@launch
+            try {
+                if (!secureKeyStore.hasApiKey()) {
+                    _uiState.update { it.copy(hasApiKey = false, errorMessage = "Add your Groq API key in Studio before recording.") }
+                    return@launch
+                }
+                voiceRecorder.start()
+                    .onSuccess { sessionId ->
+                        activeSessionId = sessionId
+                        discardPendingRetry()
+                        _uiState.update {
+                            it.copy(isRecording = true, recordingSeconds = 0, errorMessage = null)
+                        }
+                        startTimerAndLimitWatcher()
+                    }
+                    .onFailure { error ->
+                        _uiState.update {
+                            it.copy(errorMessage = error.message ?: "Could not start recording.")
+                        }
+                    }
+            } finally {
+                isStarting.set(false)
             }
-            voiceRecorder.start()
-                .onSuccess { sessionId ->
-                    activeSessionId = sessionId
-                    discardPendingRetry()
-                    _uiState.update {
-                        it.copy(isRecording = true, recordingSeconds = 0, errorMessage = null)
-                    }
-                    startTimerAndLimitWatcher()
-                }
-                .onFailure { error ->
-                    _uiState.update {
-                        it.copy(errorMessage = error.message ?: "Could not start recording.")
-                    }
-                }
         }
     }
 
@@ -240,26 +255,71 @@ class DictationViewModel @Inject constructor(
         }
     }
 
-    fun saveApiKey(rawKey: String, onDone: (String) -> Unit) {
+    fun verifyAndSaveApiKey(rawKey: String, onDone: (Boolean, String) -> Unit) {
+        val cleaned = rawKey.trim()
+        if (cleaned.isEmpty()) {
+            val msg = "Please enter a valid Groq API key."
+            _uiState.update { it.copy(isTestingKey = false, keyTestOk = false, keyTestMessage = msg, errorMessage = null) }
+            onDone(false, msg)
+            return
+        }
+        _uiState.update { it.copy(isTestingKey = true, keyTestOk = null, keyTestMessage = null, errorMessage = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                groqSttClient.verifyApiKey(cleaned).mapCatching {
+                    secureKeyStore.saveApiKey(cleaned).getOrThrow()
+                }
+            }
+            result
+                .onSuccess {
+                    val msg = "Connected to Groq & key encrypted."
+                    _uiState.update {
+                        it.copy(
+                            hasApiKey = true,
+                            isTestingKey = false,
+                            keyTestOk = true,
+                            keyTestMessage = msg,
+                            errorMessage = null
+                        )
+                    }
+                    onDone(true, msg)
+                }
+                .onFailure { error ->
+                    val msg = error.message ?: "Could not verify API key."
+                    _uiState.update {
+                        it.copy(
+                            isTestingKey = false,
+                            keyTestOk = false,
+                            keyTestMessage = msg,
+                            errorMessage = null
+                        )
+                    }
+                    onDone(false, msg)
+                }
+        }
+    }
+
+    fun saveApiKey(rawKey: String, onDone: (Boolean, String) -> Unit) {
         val cleaned = rawKey.trim()
         if (cleaned.isEmpty()) {
             val msg = "Please enter a valid Groq API key."
             _uiState.update { it.copy(errorMessage = msg) }
-            onDone(msg)
+            onDone(false, msg)
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            secureKeyStore.saveApiKey(cleaned)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { secureKeyStore.saveApiKey(cleaned) }
+            result
                 .onSuccess {
                     _uiState.update {
                         it.copy(hasApiKey = true, errorMessage = null, keyTestOk = null, keyTestMessage = null)
                     }
-                    onDone("API key encrypted and saved.")
+                    onDone(true, "API key encrypted and saved.")
                 }
                 .onFailure { error ->
                     val msg = error.message ?: "Could not save API key."
                     _uiState.update { it.copy(errorMessage = msg) }
-                    onDone(msg)
+                    onDone(false, msg)
                 }
         }
     }

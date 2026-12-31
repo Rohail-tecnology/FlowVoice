@@ -82,8 +82,12 @@ fun FlowVoiceRoot(
                 uiState = uiState,
                 amplitude = amplitude,
                 onApplyPreset = viewModel::applyOnboardingPreset,
-                onSaveApiKey = { key -> viewModel.saveApiKey(key, showMessage) },
-                onTestApiKey = viewModel::testApiKey,
+                onVerifyAndSaveApiKey = { key, onVerified ->
+                    viewModel.verifyAndSaveApiKey(key) { ok, msg ->
+                        onVerified(ok)
+                        showMessage(msg)
+                    }
+                },
                 onToggleRecording = viewModel::toggleRecording,
                 onFinish = viewModel::completeOnboarding,
                 onShowMessage = showMessage,
@@ -190,8 +194,11 @@ fun FlowVoiceRoot(
             composable(Destination.Settings.route) {
                 SettingsScreen(
                     uiState = uiState,
-                    onSaveApiKey = { key ->
-                        viewModel.saveApiKey(key, showMessage)
+                    onSaveApiKey = { key, onSuccess ->
+                        viewModel.saveApiKey(key) { ok, msg ->
+                            if (ok) onSuccess()
+                            showMessage(msg)
+                        }
                     },
                     onClearApiKey = {
                         viewModel.clearApiKey()

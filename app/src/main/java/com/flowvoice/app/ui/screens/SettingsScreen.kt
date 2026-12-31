@@ -73,7 +73,7 @@ import com.flowvoice.app.ui.state.DictationUiState
 @Composable
 fun SettingsScreen(
     uiState: DictationUiState,
-    onSaveApiKey: (String) -> Unit,
+    onSaveApiKey: (String, () -> Unit) -> Unit,
     onClearApiKey: () -> Unit,
     onTestApiKey: (String) -> Unit,
     onLanguageChange: (String) -> Unit,
@@ -159,9 +159,10 @@ fun SettingsScreen(
                     keyboardActions = KeyboardActions(
                         onDone = {
                             if (apiKeyInput.isNotBlank()) {
-                                onSaveApiKey(apiKeyInput)
-                                apiKeyInput = ""
-                                showApiKey = false
+                                onSaveApiKey(apiKeyInput) {
+                                    apiKeyInput = ""
+                                    showApiKey = false
+                                }
                             }
                         }
                     ),
@@ -182,9 +183,10 @@ fun SettingsScreen(
                 ) {
                     Button(
                         onClick = {
-                            onSaveApiKey(apiKeyInput)
-                            apiKeyInput = ""
-                            showApiKey = false
+                            onSaveApiKey(apiKeyInput) {
+                                apiKeyInput = ""
+                                showApiKey = false
+                            }
                         },
                         enabled = apiKeyInput.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(

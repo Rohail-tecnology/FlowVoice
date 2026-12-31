@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -77,7 +78,13 @@ class GroqTextCleanupClient @Inject constructor(
         val outcome = executePolish(cleanInput, apiKey, context)
         when (outcome) {
             is ChatOutcome.Success -> PolishResult(
-                text = sanitizeOutput(outcome.text, original = cleanInput, beforeCursor = context.textBeforeCursor),
+                text = sanitizeOutput(
+                    candidate = outcome.text,
+                    original = cleanInput,
+                    beforeCursor = context.textBeforeCursor,
+                    collapseStutters = context.toneMode != ToneMode.EXACT,
+                    stripInternalXmlTags = context.toneMode != ToneMode.PROMPT
+                ),
                 status = if (outcome.usedFastFallback) PolishStatus.FALLBACK_FAST_MODEL else PolishStatus.POLISHED
             )
             is ChatOutcome.Failure -> PolishResult(cleanInput, PolishStatus.RAW_FALLBACK)
@@ -94,9 +101,19 @@ class GroqTextCleanupClient @Inject constructor(
         if (cleanInput.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Note is empty."))
         }
+        if (context.toneMode == ToneMode.EXACT && !context.isHinglish) {
+            return@withContext Result.success(cleanInput)
+        }
         when (val outcome = executePolish(cleanInput, apiKey, context)) {
-            is ChatOutcome.Success ->
-                Result.success(sanitizeOutput(outcome.text, original = cleanInput, beforeCursor = context.textBeforeCursor))
+            is ChatOutcome.Success -> Result.success(
+                sanitizeOutput(
+                    candidate = outcome.text,
+                    original = cleanInput,
+                    beforeCursor = context.textBeforeCursor,
+                    collapseStutters = context.toneMode != ToneMode.EXACT,
+                    stripInternalXmlTags = context.toneMode != ToneMode.PROMPT
+                )
+            )
             is ChatOutcome.Failure -> Result.failure(IOException(outcome.message))
         }
     }
@@ -122,9 +139,17 @@ class GroqTextCleanupClient @Inject constructor(
             append("<existing_text>\n").append(escapeXml(cleanExisting)).append("\n</existing_text>\n")
             append("<instruction>\n").append(escapeXml(cleanInstruction)).append("\n</instruction>")
         }
-        val reasoning = if (polishModel == PolishModel.SMART) "medium" else "low"
+        val reasoning = if (polishModel == PolishModel.SMART && cleanExisting.length <= 4_000) "medium" else "low"
         when (val outcome = callChatWithFallback(apiKey, polishModel, reasoning, COMMAND_SYSTEM_PROMPT, userPayload)) {
-            is ChatOutcome.Success -> Result.success(sanitizeOutput(outcome.text, original = cleanExisting))
+            is ChatOutcome.Success -> Result.success(
+                sanitizeOutput(
+                    candidate = outcome.text,
+                    original = cleanExisting,
+                    collapseStutters = false,
+                    preserveOuterQuotes = true,
+                    stripInternalXmlTags = false
+                )
+            )
             is ChatOutcome.Failure -> Result.failure(IOException(outcome.message))
         }
     }
@@ -184,7 +209,7 @@ class GroqTextCleanupClient @Inject constructor(
      * bulleted lists format reliably on the first try across Clean, Casual, Work, and Custom tones.
      */
     internal fun detectFormattingHint(text: String): String? {
-        val lower = text.lowercase()
+        val lower = text.lowercase(Locale.ROOT)
         val explicitNumbered = EXPLICIT_NUMBERED_REGEX.containsMatchIn(lower)
         val explicitBullet = EXPLICIT_BULLET_REGEX.containsMatchIn(lower)
         val sequenceList = FIRST_SECOND_LIST_REGEX.containsMatchIn(lower) ||
@@ -215,7 +240,7 @@ class GroqTextCleanupClient @Inject constructor(
             ToneMode.CASUAL ->
                 "Casual: friendly, natural, crisp wording suitable for messaging chats; ${fillerNote}resolve self-corrections, and $listNote."
             ToneMode.PROFESSIONAL ->
-                "Work: clear, polite, well-structured professional prose suitable for email and workplace communication; $listNote."
+                "Work: ${fillerNote}resolve self-corrections, clear, polite, well-structured professional prose suitable for email and workplace communication; $listNote."
             ToneMode.PROMPT ->
                 "Prompt: crisp, structured, direct instructions for AI assistants or coding tools (like Antigravity, ChatGPT, Claude); remove redundant phrasing, keep technical/product names verbatim (e.g. 'Antigravity', never 'anti-gravity'), and $listNote."
             ToneMode.CUSTOM -> {
@@ -236,10 +261,13 @@ class GroqTextCleanupClient @Inject constructor(
         system: String,
         user: String
     ): ChatOutcome {
+        val startNs = System.nanoTime()
         val primary = executeChat(apiKey, model.modelId, reasoningEffort, system, user)
         if (primary is ChatOutcome.Success) return primary
         if (primary is ChatOutcome.Failure && !primary.allowFallback) return primary
         if (model == PolishModel.FAST) return primary
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        if (elapsedMs >= MAX_FALLBACK_BUDGET_MS) return primary
         return when (val fallback = executeChat(apiKey, PolishModel.FAST.modelId, "low", system, user)) {
             is ChatOutcome.Success -> fallback.copy(usedFastFallback = true)
             is ChatOutcome.Failure -> fallback
@@ -351,15 +379,17 @@ class GroqTextCleanupClient @Inject constructor(
     }
 
     /**
-     * Deterministic safety net guaranteeing clean, paste-ready text:
-     * strips bidi overrides, leaked XML tags, chat preambles, single-pair outer quotes,
-     * echoed `<before_cursor>` prefixes, stray horizontal spacing before punctuation,
-     * and triple-word stutter loops.
+     * Deterministic safety net guaranteeing clean, paste-ready text without corrupting
+     * dotfiles (`.env`), code tags (`<output>`), proper nouns (`Johnson and Johnson`),
+     * `"A a"` grades, or line breaks.
      */
     internal fun sanitizeOutput(
         candidate: String,
         original: String,
-        beforeCursor: String? = null
+        beforeCursor: String? = null,
+        collapseStutters: Boolean = true,
+        preserveOuterQuotes: Boolean = false,
+        stripInternalXmlTags: Boolean = true
     ): String {
         var text = BIDI_OVERRIDE_REGEX.replace(candidate, "")
             .replace('\u2010', '-')
@@ -367,28 +397,34 @@ class GroqTextCleanupClient @Inject constructor(
             .trim()
         if (text.isEmpty()) return original
 
-        text = XML_TAG_REGEX.replace(text, "").trim()
+        if (stripInternalXmlTags) {
+            text = XML_TAG_REGEX.replace(text, "").trim()
+        }
         text = MUSIC_ARTIFACT_REGEX.replace(text, "").trim()
         text = PREAMBLE_REGEX.replace(text, "").trim()
 
-        val originalQuoted = (original.startsWith("\"") && original.endsWith("\"")) ||
-            (original.startsWith("“") && original.endsWith("”"))
-        if (!originalQuoted && text.length >= 2) {
-            val inner = text.substring(1, text.length - 1)
-            val wrappedDouble = text.startsWith("\"") && text.endsWith("\"") && !inner.contains('"')
-            val wrappedSmart = text.startsWith("“") && text.endsWith("”") && !inner.contains('“') && !inner.contains('”')
-            if (wrappedDouble || wrappedSmart) {
-                text = inner.trim()
+        if (!preserveOuterQuotes) {
+            val originalQuoted = (original.startsWith("\"") && original.endsWith("\"")) ||
+                (original.startsWith("“") && original.endsWith("”"))
+            if (!originalQuoted && text.length >= 2) {
+                val inner = text.substring(1, text.length - 1)
+                val wrappedDouble = text.startsWith("\"") && text.endsWith("\"") && !inner.contains('"')
+                val wrappedSmart = text.startsWith("“") && text.endsWith("”") && !inner.contains('“') && !inner.contains('”')
+                if (wrappedDouble || wrappedSmart) {
+                    text = inner.trim()
+                }
             }
         }
 
         if (!beforeCursor.isNullOrBlank()) {
-            text = stripBeforeCursorOverlap(beforeCursor.trim(), text)
+            text = stripBeforeCursorOverlap(beforeCursor.trim(), text, original.trim())
         }
 
         text = SPACE_BEFORE_PUNCT_REGEX.replace(text, "$1")
         text = MULTI_BLANK_LINE_REGEX.replace(text, "\n\n")
-        text = collapseStutterLoops(text)
+        if (collapseStutters) {
+            text = collapseStutterLoops(text)
+        }
         return text.ifBlank { original }
     }
 
@@ -396,14 +432,18 @@ class GroqTextCleanupClient @Inject constructor(
      * If the LLM accidentally echoed the trailing words of `<before_cursor>` (when the user
      * didn't speak them again), strip that duplicated prefix cleanly before insertion.
      */
-    private fun stripBeforeCursorOverlap(beforeCursor: String, output: String): String {
-        val beforeLower = beforeCursor.lowercase()
-        val outputLower = output.lowercase()
-        // Case 1: output starts with the full beforeCursor clause.
-        if (outputLower.startsWith(beforeLower) && output.length > beforeCursor.length) {
+    private fun stripBeforeCursorOverlap(beforeCursor: String, output: String, original: String): String {
+        val beforeLower = beforeCursor.lowercase(Locale.ROOT)
+        val outputLower = output.lowercase(Locale.ROOT)
+        val originalLower = original.lowercase(Locale.ROOT)
+        // Case 1: output starts with the full beforeCursor clause (and user didn't speak it).
+        if (outputLower.startsWith(beforeLower) &&
+            !originalLower.startsWith(beforeLower) &&
+            output.length > beforeCursor.length
+        ) {
             val next = output[beforeCursor.length]
             if (next.isWhitespace() || next in ",.;:") {
-                return output.substring(beforeCursor.length).trimStart(' ', '\t', ',', ';')
+                return output.substring(beforeCursor.length).trimStart(' ', '\t', ',', ';', ':', '\n')
             }
         }
         // Case 2: output repeats the trailing 2+ words of beforeCursor.
@@ -411,11 +451,14 @@ class GroqTextCleanupClient @Inject constructor(
         val maxOverlap = minOf(beforeWords.size, 8)
         for (len in maxOverlap downTo 2) {
             val suffix = beforeWords.takeLast(len).joinToString(" ")
-            val suffixLower = suffix.lowercase()
-            if (outputLower.startsWith(suffixLower) && output.length > suffix.length) {
+            val suffixLower = suffix.lowercase(Locale.ROOT)
+            if (outputLower.startsWith(suffixLower) &&
+                !originalLower.startsWith(suffixLower) &&
+                output.length > suffix.length
+            ) {
                 val next = output[suffix.length]
                 if (next.isWhitespace() || next in ",.;:") {
-                    return output.substring(suffix.length).trimStart(' ', '\t', ',', ';')
+                    return output.substring(suffix.length).trimStart(' ', '\t', ',', ';', ':', '\n')
                 }
             }
         }
@@ -427,44 +470,55 @@ class GroqTextCleanupClient @Inject constructor(
         out = SHORT_DOUBLE_WORD_REGEX.replace(out, "$1")
         out = WORD_AND_WORD_STUTTER_REGEX.replace(out) { match ->
             val word = match.groupValues[1]
-            if (word.lowercase() in VALID_X_AND_X_WORDS) match.value else word
+            // Preserve proper nouns / brands like "Johnson and Johnson" and idioms like "better and better".
+            if (word.first().isUpperCase() || word.lowercase(Locale.ROOT) in VALID_X_AND_X_WORDS) {
+                match.value
+            } else {
+                word
+            }
         }
         return out
     }
 
     private companion object {
         const val CHAT_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
-        const val MAX_COMPLETION_TOKENS = 2048
+        const val MAX_COMPLETION_TOKENS = 4096
         const val MAX_RESPONSE_BYTES = 512L * 1024L
         const val MAX_COMMAND_INPUT_CHARS = 12_000
         const val MAX_VOCAB_TERMS = 60
         const val MAX_VOCAB_CHARS = 600
         const val MAX_RETRIES = 1
         const val RETRY_DELAY_MS = 150L
+        const val MAX_FALLBACK_BUDGET_MS = 14_000L
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         val EXPLICIT_NUMBERED_REGEX = Regex("\\b(?:numbered|number)\\s+list\\b")
         val EXPLICIT_BULLET_REGEX = Regex("\\b(?:bullet(?:ed)?\\s+list|bullet\\s+points?)\\b")
-        val FIRST_SECOND_LIST_REGEX = Regex("\\bfirst(?:ly)?\\b.{2,120}\\bsecond(?:ly)?\\b")
+        val FIRST_SECOND_LIST_REGEX = Regex(
+            "\\bfirstly\\b.{2,120}\\bsecondly\\b|\\bfirst\\b.{2,120}\\bsecond\\b.{2,120}\\bthird\\b|\\bfirst,\\s+[^.?!]{2,80}\\bsecond,\\s+|\\bfirst\\b[^.?!]{2,80},\\s*(?:and\\s+)?second\\b"
+        )
         val NUMBER_SEQUENCE_REGEX = Regex("\\b(?:point|number|item)\\s+(?:one|1)\\b.{2,120}\\b(?:point|number|item)\\s+(?:two|2)\\b|\\b1[.)]\\s+\\S.{1,80}\\b2[.)]\\s+\\S")
 
         val BIDI_OVERRIDE_REGEX = Regex("[\\u202A-\\u202E\\u2066-\\u2069]")
-        val MUSIC_ARTIFACT_REGEX = Regex("[♪♫🎵🎶]+|\\[(?:music|singing|applause|blank_audio|silence)]", RegexOption.IGNORE_CASE)
+        val MUSIC_ARTIFACT_REGEX = Regex("[♪♫🎵🎶]+|[\\[(（](?:music|singing|applause|laughter|silence|blank_audio|instrumental|audio|noise)[\\])）]", RegexOption.IGNORE_CASE)
         val XML_TAG_REGEX = Regex("</?(?:transcript|existing_text|instruction|before_cursor|vocabulary|mode|language|app_context|formatting|output|final)>", RegexOption.IGNORE_CASE)
         val PREAMBLE_REGEX = Regex("^(?:here(?:'s| is) the (?:polished|edited|cleaned|rewritten|final) (?:text|version|message)|polished version|edited text)\\s*:\\s*", RegexOption.IGNORE_CASE)
-        val SPACE_BEFORE_PUNCT_REGEX = Regex("[ \\t]+([,.!?;:])")
+        // Lookahead avoids mangling dotfiles/paths/CSS like "open .env", "run ./gradlew", "use !important".
+        val SPACE_BEFORE_PUNCT_REGEX = Regex("[ \\t]+([,.!?;:])(?=\\s|$)")
         val MULTI_BLANK_LINE_REGEX = Regex("\\n{3,}")
-        val TRIPLE_REPEAT_REGEX = Regex("\\b([\\p{L}]+)(?:\\s+\\1){2,}\\b", RegexOption.IGNORE_CASE)
-        // Exclude valid English doubles like "in in", "on on", "that that", "for for", "to to", "it it".
-        val SHORT_DOUBLE_WORD_REGEX = Regex("\\b(the|a|an|is|of|and|i|with|we|you|but)\\s+\\1\\b", RegexOption.IGNORE_CASE)
-        val WORD_AND_WORD_STUTTER_REGEX = Regex("\\b([\\p{L}]{4,})\\s+and\\s+\\1\\b", RegexOption.IGNORE_CASE)
+        val TRIPLE_REPEAT_REGEX = Regex("\\b([\\p{L}]+)(?:[ \\t]+\\1){2,}\\b", RegexOption.IGNORE_CASE)
+        // Match lowercase-only "a" so "vitamin A a day" stays intact, and use horizontal space only.
+        val SHORT_DOUBLE_WORD_REGEX = Regex("\\b(the|(?-i:a)|an|is|of|and|i|with|we|you|but)[ \\t]+\\1\\b", RegexOption.IGNORE_CASE)
+        val WORD_AND_WORD_STUTTER_REGEX = Regex("\\b([\\p{L}]{4,})[ \\t]+and[ \\t]+\\1\\b", RegexOption.IGNORE_CASE)
         val VALID_X_AND_X_WORDS = setOf(
             "more", "less", "again", "over", "time", "better", "worse", "faster", "slower",
             "bigger", "smaller", "closer", "further", "farther", "round", "back", "forth",
             "harder", "stronger", "deeper", "higher", "lower", "longer", "shorter", "older",
-            "younger", "louder", "quieter", "wait", "read", "walk", "talk", "push", "pull",
-            "hours", "days", "weeks", "months", "years", "miles", "hundreds", "thousands",
-            "millions", "billions", "tons", "lots", "many"
+            "younger", "louder", "quieter", "wait", "waited", "read", "walk", "walked",
+            "talk", "talked", "tried", "push", "pull", "half", "through", "here", "what",
+            "seconds", "minutes", "hours", "days", "weeks", "months", "years", "miles",
+            "lines", "pages", "boxes", "hundreds", "thousands", "millions", "billions",
+            "tons", "lots", "many"
         )
 
         // Static prefix kept identical on every call for Groq automatic prompt caching.

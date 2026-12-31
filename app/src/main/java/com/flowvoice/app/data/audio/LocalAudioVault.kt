@@ -16,36 +16,46 @@ class LocalAudioVault @Inject constructor(
     @ApplicationContext context: Context
 ) {
     private val vaultDir = File(context.filesDir, DIR_NAME)
+    private val lock = Any()
 
-    fun saveClip(sourceWav: File): String? {
+    fun saveClip(sourceWav: File): String? = synchronized(lock) {
         if (!sourceWav.exists() || sourceWav.length() <= 44L) return null
-        return runCatching {
+        return@synchronized runCatching {
             if (!vaultDir.exists()) vaultDir.mkdirs()
-            prune()
+            pruneLocked()
             val dest = File(vaultDir, "clip_${System.currentTimeMillis()}.wav")
             sourceWav.copyTo(dest, overwrite = true)
-            enforceSizeCap()
-            dest.absolutePath
+            enforceSizeCapLocked()
+            dest.absolutePath.takeIf { dest.exists() }
         }.getOrNull()
     }
 
     fun deleteClip(path: String?) {
-        if (path.isNullOrBlank()) return
-        runCatching {
-            val file = File(path)
-            if (file.canonicalPath.startsWith(vaultDir.canonicalPath) && file.exists()) {
-                file.delete()
+        synchronized(lock) {
+            if (path.isNullOrBlank()) return@synchronized
+            runCatching {
+                val file = File(path)
+                val basePrefix = vaultDir.canonicalPath + File.separator
+                if (file.isFile && file.canonicalPath.startsWith(basePrefix)) {
+                    file.delete()
+                }
             }
         }
     }
 
     fun clearAll() {
-        runCatching {
-            vaultDir.listFiles()?.forEach { it.delete() }
+        synchronized(lock) {
+            runCatching {
+                vaultDir.listFiles()?.forEach { it.delete() }
+            }
         }
     }
 
-    fun prune() {
+    fun prune() = synchronized(lock) {
+        pruneLocked()
+    }
+
+    private fun pruneLocked() {
         runCatching {
             val files = vaultDir.listFiles() ?: return
             val cutoff = System.currentTimeMillis() - TTL_MS
@@ -54,11 +64,11 @@ class LocalAudioVault @Inject constructor(
                     file.delete()
                 }
             }
-            enforceSizeCap()
+            enforceSizeCapLocked()
         }
     }
 
-    private fun enforceSizeCap() {
+    private fun enforceSizeCapLocked() {
         val files = vaultDir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: return
         var totalBytes = files.sumOf { it.length() }
         for (file in files) {
