@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.flowvoice.app.service.FlowVoiceAccessibilityService
@@ -28,6 +29,11 @@ object PermissionHelper {
 
     fun hasOverlayPermission(context: Context): Boolean =
         Settings.canDrawOverlays(context)
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
 
     fun isAccessibilityEnabled(context: Context): Boolean {
         val expected = ComponentName(context, FlowVoiceAccessibilityService::class.java)
@@ -54,6 +60,14 @@ object PermissionHelper {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
+    }
+
+    fun openBatterySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isFailure) {
+            openAppDetailsSettings(context)
+        }
     }
 
     fun openAppDetailsSettings(context: Context) {

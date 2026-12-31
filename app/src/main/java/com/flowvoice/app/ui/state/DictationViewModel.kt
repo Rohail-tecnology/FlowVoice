@@ -273,7 +273,7 @@ class DictationViewModel @Inject constructor(
         }
     }
 
-    fun updateLanguage(languageCode: String) = updateSettings { it.copy(languageCode = languageCode) }
+    fun updateLanguage(languageCode: String) = updateSettings { it.copy(languageCode = it.togglingLanguage(languageCode)) }
     fun updateRemoveFillers(removeFillers: Boolean) = updateSettings { it.copy(removeFillers = removeFillers) }
     fun updateToneMode(toneMode: ToneMode) = updateSettings { it.copy(toneMode = toneMode) }
     fun updateCustomPrompt(prompt: String) = updateSettings { it.copy(customPrompt = prompt.trim()) }

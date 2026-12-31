@@ -2,6 +2,7 @@ package com.flowvoice.app.service
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
+import android.animation.LayoutTransition
 import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
@@ -15,6 +16,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
@@ -22,6 +24,7 @@ import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.os.Build
@@ -52,6 +55,7 @@ import com.flowvoice.app.data.audio.VoiceRecorder
 import com.flowvoice.app.data.local.SecureKeyStore
 import com.flowvoice.app.domain.model.AppToneResolver
 import com.flowvoice.app.domain.model.BubbleMode
+import com.flowvoice.app.domain.model.DictationSettings
 import com.flowvoice.app.domain.repository.TranscriptionRepository
 import com.flowvoice.app.ui.util.PermissionHelper
 import dagger.hilt.android.AndroidEntryPoint
@@ -67,6 +71,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 import javax.inject.Inject
 import kotlin.math.abs
@@ -124,6 +129,7 @@ class OverlayDictationService : Service() {
     private var pendingTargetSnapshot: TargetFieldSnapshot? = null
     private var pendingBeforeCursor: String? = null
     private var pendingActivePackage: String? = null
+    private var pendingRetry: PendingRetryUpload? = null
     private var isCommandRecording = false
     private var commandExistingText: String? = null
     private var isShowingFeedback = false
@@ -133,7 +139,15 @@ class OverlayDictationService : Service() {
     private var yFraction = DEFAULT_Y_FRACTION
     private var lastKeyboardTop: Int? = null
 
-    private enum class PillState { IDLE, RECORDING, TRANSCRIBING }
+    private data class PendingRetryUpload(
+        val audioFile: File,
+        val settings: DictationSettings,
+        val activePackage: String?,
+        val beforeCursor: String?,
+        val expectedTarget: TargetFieldSnapshot?
+    )
+
+    private enum class PillState { IDLE, STARTING, RECORDING, TRANSCRIBING, RETRY }
 
     private enum class CapsuleMode { IDLE, RECORDING, COMMAND, POLISHING, SUCCESS, ERROR }
 
@@ -226,6 +240,7 @@ class OverlayDictationService : Service() {
         pillBody?.setAnimated(false)
         activeSessionId?.let { voiceRecorder.cancel(it) }
         activeSessionId = null
+        clearPendingRetry()
         scope.cancel()
 
         pillShell?.let {
@@ -447,7 +462,7 @@ class OverlayDictationService : Service() {
 
         // Single crisp capsule using real Android ViewOutlineProvider hardware shadow (zero bands/cutouts!).
         val body = CapsuleSurfaceView(this).apply {
-            elevation = dp(7).toFloat()
+            elevation = dp(8).toFloat()
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     val r = view.height / 2f
@@ -468,6 +483,14 @@ class OverlayDictationService : Service() {
             minimumWidth = orbSize
             minimumHeight = orbSize
             setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutTransition = LayoutTransition().apply {
+                setDuration(190L)
+                setInterpolator(LayoutTransition.CHANGE_APPEARING, DecelerateInterpolator(2f))
+                setInterpolator(LayoutTransition.CHANGE_DISAPPEARING, DecelerateInterpolator(2f))
+                setInterpolator(LayoutTransition.APPEARING, DecelerateInterpolator(2f))
+                setInterpolator(LayoutTransition.DISAPPEARING, DecelerateInterpolator(2f))
+                enableTransitionType(LayoutTransition.CHANGING)
+            }
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -476,7 +499,7 @@ class OverlayDictationService : Service() {
         }
 
         val mark = AnimatedBrandMarkView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+            layoutParams = LinearLayout.LayoutParams(dp(23), dp(23))
             setRunning(startVisible)
         }
         brandMark = mark
@@ -536,7 +559,7 @@ class OverlayDictationService : Service() {
 
     private fun attachDragTapAndLongPress(
         shell: View,
-        body: View,
+        body: CapsuleSurfaceView,
         params: WindowManager.LayoutParams
     ) {
         val touchSlopPx = dp(8)
@@ -544,6 +567,7 @@ class OverlayDictationService : Service() {
         var startScreenY = 0
         var touchStartX = 0f
         var touchStartY = 0f
+        var lastMoveX = 0f
         var activePointerId = MotionEvent.INVALID_POINTER_ID
         var moved = false
         var longPressed = false
@@ -566,15 +590,17 @@ class OverlayDictationService : Service() {
                     startScreenY = params.y
                     touchStartX = event.rawX
                     touchStartY = event.rawY
+                    lastMoveX = event.rawX
                     moved = false
                     longPressed = false
                     isDragging = false
                     isOverDismiss = false
 
+                    body.setPressedHighlight(true)
                     body.animate().cancel()
                     body.animate()
-                        .scaleX(0.89f)
-                        .scaleY(0.89f)
+                        .scaleX(0.90f)
+                        .scaleY(0.90f)
                         .setDuration(85L)
                         .setInterpolator(DecelerateInterpolator(2f))
                         .start()
@@ -585,6 +611,7 @@ class OverlayDictationService : Service() {
                             delay(LONG_PRESS_MS)
                             if (isActive && !moved && pillState == PillState.IDLE) {
                                 longPressed = true
+                                body.setPressedHighlight(false)
                                 shell.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                 springScale(body, 1f)
                                 startDictation(commandMode = true)
@@ -598,15 +625,20 @@ class OverlayDictationService : Service() {
                     if (activePointerId == MotionEvent.INVALID_POINTER_ID) return@setOnTouchListener false
                     val dx = (event.rawX - touchStartX).toInt()
                     val dy = (event.rawY - touchStartY).toInt()
+                    val stepDx = event.rawX - lastMoveX
+                    lastMoveX = event.rawX
                     if (!moved && (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx)) {
                         moved = true
                         isDragging = true
                         longPressJob?.cancel()
                         params.gravity = Gravity.TOP or Gravity.START
-                        springScale(body, 1.05f)
+                        springScale(body, 1.06f)
                         showDismissTarget()
                     }
                     if (moved) {
+                        val targetTilt = (stepDx * 0.42f).coerceIn(-8f, 8f)
+                        body.rotation = body.rotation * 0.65f + targetTilt * 0.35f
+
                         val (screenW, screenH) = getScreenBounds()
                         val insets = getSafeInsets()
                         val pad = dp(SHADOW_PAD_DP)
@@ -644,6 +676,7 @@ class OverlayDictationService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     longPressJob?.cancel()
                     activePointerId = MotionEvent.INVALID_POINTER_ID
+                    body.setPressedHighlight(false)
                     springScale(body, 1f)
 
                     if (moved) {
@@ -674,8 +707,9 @@ class OverlayDictationService : Service() {
         view.animate()
             .scaleX(target)
             .scaleY(target)
-            .setDuration(240L)
-            .setInterpolator(OvershootInterpolator(1.5f))
+            .rotation(0f)
+            .setDuration(250L)
+            .setInterpolator(OvershootInterpolator(1.6f))
             .start()
     }
 
@@ -838,12 +872,96 @@ class OverlayDictationService : Service() {
         isShowingFeedback = false
         when (pillState) {
             PillState.IDLE -> {
+                clearPendingRetry()
                 val defaultCommand = secureKeyStore.loadSettings().commandModeEnabled
                 startDictation(commandMode = defaultCommand)
             }
+            PillState.RETRY -> retryPendingOverlayUpload()
+            PillState.STARTING -> Unit
             PillState.RECORDING -> stopAndInsert()
             PillState.TRANSCRIBING -> Unit
         }
+    }
+
+    private fun clearPendingRetry() {
+        pendingRetry?.audioFile?.delete()
+        pendingRetry = null
+    }
+
+    private fun retryPendingOverlayUpload() {
+        val retry = pendingRetry
+        if (retry == null || !retry.audioFile.exists()) {
+            clearPendingRetry()
+            pillState = PillState.IDLE
+            collapseToOrb()
+            applyVisibility()
+            return
+        }
+        pendingRetry = null
+        pillState = PillState.TRANSCRIBING
+        showActivePill(
+            label = "Retrying",
+            mode = CapsuleMode.POLISHING,
+            accentColor = COLOR_WHITE,
+            waveMode = DynamicWaveView.Mode.THINKING,
+            showRecordDot = false
+        )
+        pillShell?.contentDescription = "Retrying transcription"
+        playTransitionPop()
+        scope.launch {
+            executeOverlayDictationUpload(retry)
+        }
+    }
+
+    private suspend fun executeOverlayDictationUpload(upload: PendingRetryUpload) {
+        repository.transcribeAndSave(
+            audioFile = upload.audioFile,
+            settings = upload.settings,
+            activePackage = upload.activePackage,
+            textBeforeCursor = upload.beforeCursor,
+            retainOnFailure = true
+        )
+            .onSuccess { transcript ->
+                val result = FlowVoiceAccessibilityService.insertOrCopy(
+                    this@OverlayDictationService,
+                    transcript.text,
+                    replaceAll = false,
+                    expectedTarget = upload.expectedTarget
+                )
+                pillState = PillState.IDLE
+                val baseMsg = when (result) {
+                    FlowVoiceAccessibilityService.WriteResult.INSERTED -> "Inserted"
+                    FlowVoiceAccessibilityService.WriteResult.TARGET_CHANGED -> "Copied"
+                    FlowVoiceAccessibilityService.WriteResult.FAILED -> "Copied"
+                }
+                val label = transcript.toneLabel
+                val degradedSuffix = when {
+                    label == "Raw" -> " · Raw"
+                    label.endsWith("· 20B") -> " · 20B"
+                    else -> ""
+                }
+                showFeedbackPill(
+                    text = baseMsg + degradedSuffix,
+                    isSuccess = true,
+                    degraded = degradedSuffix.isNotEmpty()
+                )
+            }
+            .onFailure { error ->
+                val shortErr = shortErrorLabel(error.message, fallback = "Try again")
+                if (upload.audioFile.exists()) {
+                    pendingRetry = upload
+                    pillState = PillState.RETRY
+                    showFeedbackPill(
+                        text = "$shortErr · Tap retry",
+                        isSuccess = false,
+                        holdMs = RETRY_PILL_HOLD_MS,
+                        isRetryPrompt = true
+                    )
+                } else {
+                    pillState = PillState.IDLE
+                    showFeedbackPill(shortErr, isSuccess = false)
+                }
+            }
     }
 
     private fun startDictation(commandMode: Boolean) {
@@ -878,32 +996,62 @@ class OverlayDictationService : Service() {
         val accent = if (isCommandRecording) COLOR_AMBER else COLOR_RED
         val mode = if (isCommandRecording) CapsuleMode.COMMAND else CapsuleMode.RECORDING
 
-        // Instant visual feedback on tap — zero blank lag while mic hardware initializes!
-        pillState = PillState.RECORDING
+        // Stay neutral until AudioRecord is actually capturing so the user's first word isn't clipped.
+        pillState = PillState.STARTING
         showActivePill(
-            label = formatLiveLabel(0, tag),
-            mode = mode,
-            accentColor = accent,
-            waveMode = DynamicWaveView.Mode.RECORDING,
-            showRecordDot = true
+            label = "Starting…",
+            mode = CapsuleMode.POLISHING,
+            accentColor = COLOR_WHITE,
+            waveMode = DynamicWaveView.Mode.THINKING,
+            showRecordDot = false
         )
-        pillShell?.contentDescription = "Recording ($tag). Tap to stop and insert."
+        pillShell?.contentDescription = "Starting microphone…"
         playTransitionPop()
 
-        voiceRecorder.start()
-            .onSuccess { sessionId ->
-                activeSessionId = sessionId
-                startTimerAndAmplitude(tag)
+        scope.launch(Dispatchers.IO) {
+            val startResult = voiceRecorder.start()
+            if (!isActive) {
+                startResult.onSuccess { voiceRecorder.cancel(it) }
+                return@launch
             }
-            .onFailure { error ->
-                pillState = PillState.IDLE
-                isCommandRecording = false
-                commandExistingText = null
-                pendingTargetSnapshot = null
-                pendingBeforeCursor = null
-                pendingActivePackage = null
-                showFeedbackPill(shortErrorLabel(error.message, fallback = "Mic busy"), isSuccess = false)
+            scope.launch {
+                startResult
+                    .onSuccess { sessionId ->
+                        if (!isActive || pillState != PillState.STARTING) {
+                            voiceRecorder.cancel(sessionId)
+                            return@onSuccess
+                        }
+                        activeSessionId = sessionId
+                        pillState = PillState.RECORDING
+                        showActivePill(
+                            label = formatLiveLabel(0, tag),
+                            mode = mode,
+                            accentColor = accent,
+                            waveMode = DynamicWaveView.Mode.RECORDING,
+                            showRecordDot = true
+                        )
+                        pillShell?.contentDescription = "Recording ($tag). Tap to stop and insert."
+                        val haptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            HapticFeedbackConstants.CONFIRM
+                        } else {
+                            HapticFeedbackConstants.VIRTUAL_KEY
+                        }
+                        pillShell?.performHapticFeedback(haptic)
+                        playTransitionPop()
+                        startTimerAndAmplitude(tag)
+                    }
+                    .onFailure { error ->
+                        if (pillState != PillState.STARTING) return@onFailure
+                        pillState = PillState.IDLE
+                        isCommandRecording = false
+                        commandExistingText = null
+                        pendingTargetSnapshot = null
+                        pendingBeforeCursor = null
+                        pendingActivePackage = null
+                        showFeedbackPill(shortErrorLabel(error.message, fallback = "Mic busy"), isSuccess = false)
+                    }
             }
+        }
     }
 
     private fun stopAndInsert() {
@@ -969,42 +1117,15 @@ class OverlayDictationService : Service() {
                         showFeedbackPill(shortErrorLabel(error.message, fallback = "Try again"), isSuccess = false)
                     }
             } else {
-                repository.transcribeAndSave(
-                    audioFile = audioFile,
-                    settings = settings,
-                    activePackage = activePkg,
-                    textBeforeCursor = beforeCursor,
-                    retainOnFailure = false
+                executeOverlayDictationUpload(
+                    PendingRetryUpload(
+                        audioFile = audioFile,
+                        settings = settings,
+                        activePackage = activePkg,
+                        beforeCursor = beforeCursor,
+                        expectedTarget = expectedTarget
+                    )
                 )
-                    .onSuccess { transcript ->
-                        val result = FlowVoiceAccessibilityService.insertOrCopy(
-                            this@OverlayDictationService,
-                            transcript.text,
-                            replaceAll = false,
-                            expectedTarget = expectedTarget
-                        )
-                        pillState = PillState.IDLE
-                        val baseMsg = when (result) {
-                            FlowVoiceAccessibilityService.WriteResult.INSERTED -> "Inserted"
-                            FlowVoiceAccessibilityService.WriteResult.TARGET_CHANGED -> "Copied"
-                            FlowVoiceAccessibilityService.WriteResult.FAILED -> "Copied"
-                        }
-                        val label = transcript.toneLabel
-                        val degradedSuffix = when {
-                            label == "Raw" -> " · Raw"
-                            label.endsWith("· 20B") -> " · 20B"
-                            else -> ""
-                        }
-                        showFeedbackPill(
-                            text = baseMsg + degradedSuffix,
-                            isSuccess = true,
-                            degraded = degradedSuffix.isNotEmpty()
-                        )
-                    }
-                    .onFailure { error ->
-                        pillState = PillState.IDLE
-                        showFeedbackPill(shortErrorLabel(error.message, fallback = "Try again"), isSuccess = false)
-                    }
             }
         }
     }
@@ -1111,7 +1232,13 @@ class OverlayDictationService : Service() {
         }
     }
 
-    private fun showFeedbackPill(text: String, isSuccess: Boolean, degraded: Boolean = false) {
+    private fun showFeedbackPill(
+        text: String,
+        isSuccess: Boolean,
+        degraded: Boolean = false,
+        holdMs: Long? = null,
+        isRetryPrompt: Boolean = false
+    ) {
         isShowingFeedback = true
         liveDot?.apply {
             setRunning(false)
@@ -1127,13 +1254,13 @@ class OverlayDictationService : Service() {
         }
 
         val mode = when {
+            isRetryPrompt || degraded -> CapsuleMode.COMMAND
             !isSuccess -> CapsuleMode.ERROR
-            degraded -> CapsuleMode.COMMAND
             else -> CapsuleMode.SUCCESS
         }
         pillBody?.apply {
             setMode(mode)
-            setAnimated(false)
+            setAnimated(isRetryPrompt)
         }
         (pillBody?.getChildAt(0) as? LinearLayout)?.apply {
             minimumHeight = dp(PILL_HEIGHT_DP)
@@ -1154,9 +1281,14 @@ class OverlayDictationService : Service() {
         playTransitionPop()
 
         resetJob?.cancel()
+        val delayMs = holdMs ?: if (isSuccess && !degraded) FEEDBACK_HOLD_MS else FEEDBACK_ERROR_HOLD_MS
         resetJob = scope.launch {
-            delay(if (isSuccess && !degraded) FEEDBACK_HOLD_MS else FEEDBACK_ERROR_HOLD_MS)
+            delay(delayMs)
             isShowingFeedback = false
+            if (pillState == PillState.RETRY) {
+                clearPendingRetry()
+                pillState = PillState.IDLE
+            }
             if (pillState == PillState.IDLE) {
                 collapseToOrb()
                 applyVisibility()
@@ -1232,9 +1364,10 @@ class OverlayDictationService : Service() {
         ).toInt()
 
     /**
-     * Ultra-clean Dynamic-Island capsule surface.
-     * Uses solid matte carbon (#FA101013) + single crisp hairline border (zero cutouts/banding!).
-     * Rotates a sleek SweepGradient beam around the border while Polishing/Recording.
+     * Tactile anodized-graphite capsule surface inspired by studio audio hardware & Dynamic Island:
+     * - Directional matte-graphite sheen (zero flat dead black).
+     * - Razor-thin top-lit glass specular bevel rim (zero blurry AI neon halos!).
+     * - Micro-press illumination on touch down + reactive SweepGradient orbit while active.
      */
     private class CapsuleSurfaceView(context: Context) : FrameLayout(context) {
         private val density = context.resources.displayMetrics.density
@@ -1242,17 +1375,29 @@ class OverlayDictationService : Service() {
         private val sweepMatrix = Matrix()
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#FA101013")
+            color = Color.parseColor("#FA121317")
+        }
+        private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
         }
         private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = density * 1.1f
         }
+        private val innerBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = density * 0.85f
+        }
         private var mode = CapsuleMode.IDLE
         private var animated = false
+        private var pressedGlow = 0f
+        private var pressedTarget = 0f
         private var targetAmp = 0f
         private var smoothedAmp = 0f
         private var sweepShader: SweepGradient? = null
+        private var surfaceShader: LinearGradient? = null
+        private var bevelShader: LinearGradient? = null
+        private var sheenShader: LinearGradient? = null
 
         init {
             setWillNotDraw(false)
@@ -1264,6 +1409,13 @@ class OverlayDictationService : Service() {
             rebuildSweep()
             invalidateOutline()
             invalidate()
+        }
+
+        fun setPressedHighlight(pressed: Boolean) {
+            pressedTarget = if (pressed) 1f else 0f
+            if (isAttachedToWindow) {
+                postInvalidateOnAnimation()
+            }
         }
 
         fun setAnimated(isAnimated: Boolean) {
@@ -1280,6 +1432,36 @@ class OverlayDictationService : Service() {
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
+            val fw = w.toFloat()
+            val fh = h.toFloat()
+            if (fw > 0f && fh > 0f) {
+                surfaceShader = LinearGradient(
+                    0f, 0f, fw * 0.35f, fh,
+                    intArrayOf(
+                        Color.parseColor("#FC23262D"),
+                        Color.parseColor("#FC14151A"),
+                        Color.parseColor("#FC0C0D10")
+                    ),
+                    floatArrayOf(0f, 0.48f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                bevelShader = LinearGradient(
+                    0f, 0f, 0f, fh,
+                    intArrayOf(
+                        Color.parseColor("#4DFFFFFF"),
+                        Color.parseColor("#12FFFFFF"),
+                        Color.parseColor("#24FFFFFF")
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                sheenShader = LinearGradient(
+                    0f, 0f, 0f, fh * 0.55f,
+                    Color.parseColor("#16FFFFFF"),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP
+                )
+            }
             rebuildSweep()
             invalidateOutline()
         }
@@ -1293,29 +1475,29 @@ class OverlayDictationService : Service() {
                     cx, cy,
                     intArrayOf(
                         Color.parseColor("#24FF3B30"),
-                        Color.parseColor("#CCFF453A"),
-                        Color.parseColor("#38FFFFFF"),
+                        Color.parseColor("#D8FF453A"),
+                        Color.parseColor("#66FFFFFF"),
                         Color.parseColor("#24FF3B30")
                     ),
-                    floatArrayOf(0f, 0.22f, 0.45f, 1f)
+                    floatArrayOf(0f, 0.22f, 0.44f, 1f)
                 )
                 CapsuleMode.COMMAND -> SweepGradient(
                     cx, cy,
                     intArrayOf(
                         Color.parseColor("#24FF9F0A"),
-                        Color.parseColor("#DDFFD60A"),
-                        Color.parseColor("#38FFFFFF"),
+                        Color.parseColor("#E0FFD60A"),
+                        Color.parseColor("#55FFFFFF"),
                         Color.parseColor("#24FF9F0A")
                     ),
-                    floatArrayOf(0f, 0.22f, 0.45f, 1f)
+                    floatArrayOf(0f, 0.22f, 0.44f, 1f)
                 )
                 CapsuleMode.POLISHING -> SweepGradient(
                     cx, cy,
                     intArrayOf(
-                        Color.parseColor("#20FFFFFF"),
-                        Color.parseColor("#EEFFFFFF"),
-                        Color.parseColor("#66FFD1C1"),
-                        Color.parseColor("#20FFFFFF")
+                        Color.parseColor("#1EFFFFFF"),
+                        Color.parseColor("#F2FFFFFF"),
+                        Color.parseColor("#66FF6B5E"),
+                        Color.parseColor("#1EFFFFFF")
                     ),
                     floatArrayOf(0f, 0.18f, 0.36f, 1f)
                 )
@@ -1330,16 +1512,38 @@ class OverlayDictationService : Service() {
 
             val radius = h / 2f
             rect.set(0f, 0f, w, h)
+            fillPaint.shader = surfaceShader
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
 
-            // Smooth voice loudness envelope for subtle reactive rim thickness/brightness
+            // Upper glass reflection wash (subtle physical curvature)
+            sheenShader?.let { shader ->
+                sheenPaint.shader = shader
+                canvas.drawRoundRect(rect, radius, radius, sheenPaint)
+            }
+
+            // Smooth tactile press illumination
+            pressedGlow += (pressedTarget - pressedGlow) * 0.35f
+            if (pressedGlow > 0.01f) {
+                sheenPaint.shader = null
+                sheenPaint.color = ColorUtils.setAlphaComponent(Color.WHITE, (pressedGlow * 26).toInt())
+                canvas.drawRoundRect(rect, radius, radius, sheenPaint)
+            }
+
+            // Inner specular bevel ring for crisp hardware edge definition
+            val bevelInset = density * 1.6f
+            rect.set(bevelInset, bevelInset, w - bevelInset, h - bevelInset)
+            innerBevelPaint.shader = bevelShader
+            innerBevelPaint.alpha = (180 + pressedGlow * 75).toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(rect, (radius - bevelInset).coerceAtLeast(0f), (radius - bevelInset).coerceAtLeast(0f), innerBevelPaint)
+
+            // Smooth voice loudness envelope for subtle reactive rim thickness
             val rate = if (targetAmp > smoothedAmp) 0.42f else 0.18f
             smoothedAmp += (targetAmp - smoothedAmp) * rate
 
             val rimStroke = if (mode == CapsuleMode.RECORDING || mode == CapsuleMode.COMMAND) {
-                density * (1.15f + smoothedAmp * 0.55f)
+                density * (1.2f + smoothedAmp * 0.55f)
             } else {
-                density * 1.0f
+                density * (1.0f + pressedGlow * 0.35f)
             }
             rimPaint.strokeWidth = rimStroke
             val inset = rimStroke / 2f
@@ -1349,8 +1553,8 @@ class OverlayDictationService : Service() {
             if (animated && activeSweep != null) {
                 val timeSec = SystemClock.uptimeMillis() / 1000.0
                 val speed = when (mode) {
-                    CapsuleMode.POLISHING -> 260.0
-                    CapsuleMode.RECORDING, CapsuleMode.COMMAND -> 125.0 + smoothedAmp * 90.0
+                    CapsuleMode.POLISHING -> 240.0
+                    CapsuleMode.RECORDING, CapsuleMode.COMMAND -> 115.0 + smoothedAmp * 85.0
                     else -> 0.0
                 }
                 val degrees = ((timeSec * speed) % 360.0).toFloat()
@@ -1360,63 +1564,54 @@ class OverlayDictationService : Service() {
             } else {
                 rimPaint.shader = null
                 rimPaint.color = when (mode) {
-                    CapsuleMode.SUCCESS -> Color.parseColor("#B022C55E")
-                    CapsuleMode.ERROR -> Color.parseColor("#B0FF3B30")
-                    else -> Color.parseColor("#33FFFFFF")
+                    CapsuleMode.SUCCESS -> Color.parseColor("#B822C55E")
+                    CapsuleMode.ERROR -> Color.parseColor("#B8FF3B30")
+                    CapsuleMode.COMMAND -> Color.parseColor("#C8FF9F0A")
+                    else -> ColorUtils.setAlphaComponent(
+                        Color.WHITE,
+                        (56 + pressedGlow * 68).toInt().coerceIn(0, 255)
+                    )
                 }
             }
 
             canvas.drawRoundRect(rect, radius - inset, radius - inset, rimPaint)
 
-            if (animated && isAttachedToWindow && activeSweep != null) {
+            val needsMoreFrames = (animated && activeSweep != null) ||
+                abs(pressedTarget - pressedGlow) > 0.01f
+            if (needsMoreFrames && isAttachedToWindow) {
                 postInvalidateOnAnimation()
             }
         }
     }
 
     /**
-     * Crisp 5-bar acoustic icon with gentle living motion when visible (zero blurry halos!).
+     * Crisp 5-bar acoustic mark breathing smoothly at display refresh rate (60/120 Hz).
      */
     private class AnimatedBrandMarkView(context: Context) : View(context) {
         private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val rect = RectF()
-        private val baseHeights = floatArrayOf(0.32f, 0.64f, 0.90f, 0.58f, 0.34f)
+        private val baseHeights = floatArrayOf(0.32f, 0.64f, 0.92f, 0.58f, 0.34f)
         private var running = false
-        private var tickRunnable: Runnable? = null
 
         fun setRunning(isRunning: Boolean) {
             if (running == isRunning) return
             running = isRunning
-            if (running) {
-                if (tickRunnable == null) {
-                    val tick = object : Runnable {
-                        override fun run() {
-                            if (running && isAttachedToWindow && visibility == View.VISIBLE) {
-                                invalidate()
-                                postDelayed(this, 40L)
-                            } else {
-                                tickRunnable = null
-                            }
-                        }
-                    }
-                    tickRunnable = tick
-                    postDelayed(tick, 40L)
-                }
-            } else {
-                tickRunnable?.let { removeCallbacks(it) }
-                tickRunnable = null
+            if (running && isAttachedToWindow && visibility == View.VISIBLE) {
+                postInvalidateOnAnimation()
             }
         }
 
-        override fun onDetachedFromWindow() {
-            tickRunnable?.let { removeCallbacks(it) }
-            tickRunnable = null
-            super.onDetachedFromWindow()
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (running && visibility == View.VISIBLE) {
+                postInvalidateOnAnimation()
+            }
         }
 
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
             val count = baseHeights.size
             val gap = w * 0.11f
             val barW = (w - gap * (count - 1)) / count
@@ -1425,7 +1620,9 @@ class OverlayDictationService : Service() {
 
             for (i in 0 until count) {
                 val wave = if (running) {
-                    0.82f + 0.18f * sin(t * 2.8 + i * 0.7).toFloat()
+                    val primary = sin(t * 2.9 + i * 0.85).toFloat()
+                    val harmonic = sin(t * 1.4 - i * 0.45).toFloat()
+                    0.80f + 0.14f * primary + 0.06f * harmonic
                 } else {
                     1f
                 }
@@ -1440,6 +1637,10 @@ class OverlayDictationService : Service() {
                 }
                 rect.set(left, top, left + barW, top + barH)
                 canvas.drawRoundRect(rect, r, r, barPaint)
+            }
+
+            if (running && isAttachedToWindow && visibility == View.VISIBLE) {
+                postInvalidateOnAnimation()
             }
         }
     }
@@ -1701,8 +1902,9 @@ class OverlayDictationService : Service() {
         private const val KEYBOARD_SHIFT_MS = 180L
         private const val FEEDBACK_HOLD_MS = 1_450L
         private const val FEEDBACK_ERROR_HOLD_MS = 2_400L
+        private const val RETRY_PILL_HOLD_MS = 8_000L
 
-        private const val ORB_SIZE_DP = 46
+        private const val ORB_SIZE_DP = 48
         private const val PILL_HEIGHT_DP = 44
         private const val SHADOW_PAD_DP = 10
         private const val VERTICAL_MARGIN_DP = 12

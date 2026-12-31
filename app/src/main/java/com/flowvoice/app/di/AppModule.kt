@@ -2,6 +2,8 @@ package com.flowvoice.app.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.flowvoice.app.data.local.FlowVoiceDatabase
 import com.flowvoice.app.data.local.TranscriptDao
 import com.flowvoice.app.data.repository.DefaultTranscriptionRepository
@@ -15,6 +17,17 @@ import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
+
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE transcripts ADD COLUMN rawText TEXT")
+        db.execSQL("ALTER TABLE transcripts ADD COLUMN sttModelLabel TEXT")
+        db.execSQL("ALTER TABLE transcripts ADD COLUMN polishModelLabel TEXT")
+        db.execSQL("ALTER TABLE transcripts ADD COLUMN avgLogProb REAL")
+        db.execSQL("ALTER TABLE transcripts ADD COLUMN sttMillis INTEGER")
+        db.execSQL("ALTER TABLE transcripts ADD COLUMN polishMillis INTEGER")
+    }
+}
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -37,7 +50,8 @@ object AppModule {
             context,
             FlowVoiceDatabase::class.java,
             "flowvoice.db"
-        ).fallbackToDestructiveMigration()
+        ).addMigrations(MIGRATION_2_3)
+            .fallbackToDestructiveMigration()
             .build()
 
     @Provides

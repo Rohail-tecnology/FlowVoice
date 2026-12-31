@@ -287,9 +287,9 @@ class VoiceRecorder @Inject constructor(
     }
 
     /**
-     * Streaming two-pass peak normalizer toward -6 dBFS (max 4× gain, zero clipping, zero frame trim).
-     * Uses a fixed 8 KB buffer and temp file swap so even 5-minute WAVs never spike heap memory or
-     * corrupt the source recording on failure.
+     * Streaming two-pass 80 Hz high-pass filter + peak normalizer toward -6 dBFS (max 6× gain,
+     * zero clipping, zero frame trim). Strips wind/traffic/DC rumble so quiet speech gets boosted
+     * cleanly without holding whole WAV files in RAM or corrupting the source on failure.
      */
     private fun normalizeWavStreaming(file: File) {
         val totalSize = file.length()
@@ -299,29 +299,40 @@ class VoiceRecorder @Inject constructor(
 
         val buf = ByteArray(STREAM_BUFFER_BYTES)
         var maxAbsSample = 0
+        var prevX = 0f
+        var prevY = 0f
 
         file.inputStream().use { input ->
             if (skipFully(input, WAV_HEADER_BYTES.toLong()) < WAV_HEADER_BYTES) return
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break
+                val evenLen = read and 1.inv()
                 var i = 0
-                while (i + 1 < read) {
-                    val sample = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
-                    val a = abs(sample)
+                while (i + 1 < evenLen) {
+                    val x = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toFloat()
+                    val y = HPF_ALPHA * (prevY + x - prevX)
+                    prevX = x
+                    prevY = y
+                    val a = abs(y.toInt())
                     if (a > maxAbsSample) maxAbsSample = a
                     i += 2
                 }
             }
         }
 
-        if (maxAbsSample !in NORMALIZE_MIN_PEAK until TARGET_PEAK_INT) return
-        val gain = min(MAX_NORMALIZE_GAIN, TARGET_PEAK_INT.toFloat() / maxAbsSample.toFloat())
-        if (gain <= 1.02f) return
+        if (maxAbsSample < NORMALIZE_MIN_PEAK) return
+        val gain = if (maxAbsSample < TARGET_PEAK_INT) {
+            min(MAX_NORMALIZE_GAIN, TARGET_PEAK_INT.toFloat() / maxAbsSample.toFloat())
+        } else {
+            1.0f
+        }
 
         val tempFile = File(file.parentFile, "${file.name}.norm")
         try {
             var writtenPcmBytes = 0L
+            prevX = 0f
+            prevY = 0f
             file.inputStream().use { input ->
                 if (skipFully(input, WAV_HEADER_BYTES.toLong()) < WAV_HEADER_BYTES) return
                 tempFile.outputStream().use { out ->
@@ -332,8 +343,11 @@ class VoiceRecorder @Inject constructor(
                         val evenLen = read and 1.inv()
                         var i = 0
                         while (i + 1 < evenLen) {
-                            val sample = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
-                            val scaled = (sample * gain).toInt()
+                            val x = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toFloat()
+                            val y = HPF_ALPHA * (prevY + x - prevX)
+                            prevX = x
+                            prevY = y
+                            val scaled = (y * gain).toInt()
                                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                             buf[i] = (scaled and 0xFF).toByte()
                             buf[i + 1] = ((scaled shr 8) and 0xFF).toByte()
@@ -440,8 +454,10 @@ class VoiceRecorder @Inject constructor(
         const val MAX_AUDIO_BYTES = 16_000L * 2 * 60 * 5
         const val STALE_FILE_AGE_MS = 30L * 60L * 1000L
 
-        const val NORMALIZE_MIN_PEAK = 400
+        // 1st-order 80 Hz high-pass coefficient at 16 kHz: RC / (RC + dt) ≈ 0.9695
+        const val HPF_ALPHA = 0.9695f
+        const val NORMALIZE_MIN_PEAK = 250
         const val TARGET_PEAK_INT = 16_400 // ~ -6 dBFS headroom
-        const val MAX_NORMALIZE_GAIN = 4.0f
+        const val MAX_NORMALIZE_GAIN = 6.0f
     }
 }

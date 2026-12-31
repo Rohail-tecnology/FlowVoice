@@ -4,7 +4,7 @@
 
 Speak naturally in any Android app — WhatsApp, Gmail, Slack, Notes, or ChatGPT — and FlowVoice transcribes, cleans up fillers & self-corrections, and inserts polished text right where your cursor is.
 
-![Version](https://img.shields.io/badge/version-v0.5.4-111111?style=flat-square)
+![Version](https://img.shields.io/badge/version-v0.5.5-111111?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-34A853?style=flat-square)
 ![Stack](https://img.shields.io/badge/Kotlin-Jetpack%20Compose%20%26%20M3-7F52FF?style=flat-square)
 ![Build](https://img.shields.io/badge/Release-R8%20Full--Mode%20%7C%2016%20KB-0A66C2?style=flat-square)
@@ -13,10 +13,10 @@ Speak naturally in any Android app — WhatsApp, Gmail, Slack, Notes, or ChatGPT
 
 ## Download Latest APK
 
-- **Direct download:** [**Download `FlowVoice-v0.5.4.apk` (1.59 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.4.apk)
+- **Direct download:** [**Download `FlowVoice-v0.5.5.apk` (1.61 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.5.apk)
 - **APK branch:** [Browse the `apk` branch](https://github.com/Rohail-tecnology/FlowVoice/tree/apk)
 
-> **Build details:** `versionCode 13` · `versionName 0.5.4` · Android 8.0+ (`minSdk 26`, `targetSdk 35`) · R8 full-mode (`8.5.35`) · 16 KB page-size aligned · Signed RSA-4096 (APK Signature Scheme `v2` + `v3`)
+> **Build details:** `versionCode 14` · `versionName 0.5.5` · Android 8.0+ (`minSdk 26`, `targetSdk 35`) · R8 full-mode (`8.5.35`) · 16 KB page-size aligned · Signed RSA-4096 (APK Signature Scheme `v2` + `v3`)
 >
 > **SHA-256 signing certificate:** `39051041a7fbb58c8a224b4dc470ceeb7775a474b21d8cf4bae9dd20fde0ecdf`
 >
@@ -26,7 +26,7 @@ Speak naturally in any Android app — WhatsApp, Gmail, Slack, Notes, or ChatGPT
 
 ## Quick Setup (2 Minutes)
 
-1. **Install the APK** — download [`FlowVoice-v0.5.4.apk`](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.4.apk) and open it on your Android phone (allow *Install unknown apps* if prompted).
+1. **Install the APK** — download [`FlowVoice-v0.5.5.apk`](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.5.apk) and open it on your Android phone (allow *Install unknown apps* if prompted).
 2. **Get a free Groq API key** — sign in at [console.groq.com](https://console.groq.com), create an API key (starts with `gsk_`).
 3. **Connect your key** — open **Studio → Groq connection**, paste your key, tap **Save**, then tap **Test**.
 4. **Finish the 4 setup checks** on the **Flow** tab:
@@ -143,7 +143,8 @@ apksigner sign --ks /path/to/release.jks --ks-key-alias <alias> \
 
 | Version | Highlights |
 | --- | --- |
-| **`v0.5.4`** | Deterministic list formatting across all tones (`<formatting>` cue hints), honest amber `Raw` / `20B` fallback pill, reliable Gmail/email/WhatsApp tone switching (`targetSnapshot` priority + overlay filter), cached Keystore key & faster STT/polish timeouts |
+| **`v0.5.5`** | Raw vs. Polished Undo AI edit & STT/polish diagnostics (safe DB migration `2→3`), neutral `Starting…` mic-ready haptic cue, 80 Hz rumble filter + `6×` whisper gain, one-tap overlay Retry pill, multi-language chip picker, Unrestricted battery shortcut, anodized glass orb + `LayoutTransition` + drag-tilt physics |
+| `v0.5.4` | Deterministic list formatting across all tones (`<formatting>` cue hints), honest amber `Raw` / `20B` fallback pill, reliable Gmail/email/WhatsApp tone switching (`targetSnapshot` priority + overlay filter), cached Keystore key & faster STT/polish timeouts |
 | `v0.5.3` | Unfinished-clause-only `<before_cursor>`, echoed-prefix deduplication, neutral prompt examples, grammatical doubled-word preservation, `-0.60` auto-upgrade threshold, clearer `2.4s` pill errors |
 | `v0.5.2` | Full 4-agent security, crash, and R8 release audit (22 files hardened, Android 12+ `dataExtractionRules`, 16 KB alignment, `START_NOT_STICKY`) |
 | `v0.5.1` | Fixed dropped words (removed OEM NS & aggressive frame trimming), fixed STT `fallbackText` bug & blocklist, fixed self-correction prompt |

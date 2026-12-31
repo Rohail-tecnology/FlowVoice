@@ -381,9 +381,10 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Language",
+                    text = "Languages",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                 )
+                val selectedCodes = settings.selectedLanguageCodes()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -391,8 +392,13 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     DictationSettings.supportedLanguages.forEach { (code, label) ->
+                        val isSelected = if (code.isEmpty()) {
+                            selectedCodes.isEmpty()
+                        } else {
+                            code in selectedCodes
+                        }
                         FilterChip(
-                            selected = settings.languageCode == code,
+                            selected = isSelected,
                             onClick = { onLanguageChange(code) },
                             label = { Text(label) },
                             colors = chipColors
@@ -402,12 +408,13 @@ fun SettingsScreen(
                 Text(
                     text = when {
                         settings.isHinglish -> "Mixed Hindi-English written naturally in Roman letters."
-                        settings.languageCode.isBlank() -> "Auto-detects spoken language smoothly."
-                        else -> {
+                        selectedCodes.isEmpty() -> "Auto-detects spoken language smoothly."
+                        selectedCodes.size == 1 -> {
                             val label = DictationSettings.supportedLanguages
-                                .firstOrNull { it.first == settings.languageCode }?.second ?: settings.languageCode
+                                .firstOrNull { it.first == selectedCodes.first() }?.second ?: selectedCodes.first()
                             "Locked to $label for sharper recognition accuracy."
                         }
+                        else -> "Multi-language (${settings.shortLanguageSummary()}): switches automatically as you speak."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -23,7 +23,8 @@ data class PolishContext(
     val customPrompt: String = "",
     val appProfile: String? = null,
     val vocabulary: List<String> = emptyList(),
-    val textBeforeCursor: String? = null
+    val textBeforeCursor: String? = null,
+    val languageHint: String? = null
 )
 
 enum class PolishStatus {
@@ -145,10 +146,13 @@ class GroqTextCleanupClient @Inject constructor(
 
     private fun buildPolishUserPayload(rawTranscript: String, ctx: PolishContext): String = buildString {
         append("<mode>").append(escapeXml(describeMode(ctx.toneMode, ctx.customPrompt, ctx.removeFillers))).append("</mode>\n")
-        if (ctx.isHinglish) {
-            append("<language>Output natural Roman-script Hinglish (never Devanagari script).</language>\n")
-        } else {
-            append("<language>Preserve the original spoken language exactly.</language>\n")
+        when {
+            ctx.isHinglish ->
+                append("<language>Output natural Roman-script Hinglish (never Devanagari script).</language>\n")
+            !ctx.languageHint.isNullOrBlank() ->
+                append("<language>").append(escapeXml(ctx.languageHint)).append("</language>\n")
+            else ->
+                append("<language>Preserve the original spoken language exactly.</language>\n")
         }
         ctx.appProfile?.takeIf { it.isNotBlank() }?.let { profile ->
             append("<app_context>").append(escapeXml(profile)).append("</app_context>\n")

@@ -7,8 +7,11 @@ import com.flowvoice.app.data.local.toDomain
 import com.flowvoice.app.data.remote.GroqSttClient
 import com.flowvoice.app.data.remote.GroqTextCleanupClient
 import com.flowvoice.app.data.remote.PolishContext
+import com.flowvoice.app.data.remote.PolishStatus
 import com.flowvoice.app.domain.model.AppToneResolver
 import com.flowvoice.app.domain.model.DictationSettings
+import com.flowvoice.app.domain.model.PolishModel
+import com.flowvoice.app.domain.model.SttModel
 import com.flowvoice.app.domain.model.ToneMode
 import com.flowvoice.app.domain.model.Transcript
 import com.flowvoice.app.domain.repository.TranscriptionRepository
@@ -46,17 +49,20 @@ class DefaultTranscriptionRepository @Inject constructor(
                     IllegalStateException("Add your Groq API key in Studio first.")
                 )
 
+            val sttStartNs = System.nanoTime()
             val response = groqSttClient.transcribe(audioFile, apiKey, settings)
                 .getOrElse {
                     shouldDeleteOnExit = !retainOnFailure
                     return@withContext Result.failure(it)
                 }
+            val sttMs = ((System.nanoTime() - sttStartNs) / 1_000_000L).coerceAtLeast(0L)
 
             // Upload succeeded — delete temp audio immediately for user privacy.
             audioFile.delete()
             shouldDeleteOnExit = false
 
-            if (response.text.isBlank()) {
+            val rawClean = response.text.trim()
+            if (rawClean.isBlank()) {
                 return@withContext Result.failure(
                     IllegalStateException("No speech detected. Try speaking a bit closer to the mic.")
                 )
@@ -72,8 +78,9 @@ class DefaultTranscriptionRepository @Inject constructor(
                 smartPerAppEnabled = settings.smartPerAppTone
             )
 
+            val polishStartNs = System.nanoTime()
             val polishResult = groqTextCleanupClient.polish(
-                rawTranscript = response.text,
+                rawTranscript = rawClean,
                 apiKey = apiKey,
                 context = PolishContext(
                     toneMode = effectiveTone,
@@ -83,9 +90,11 @@ class DefaultTranscriptionRepository @Inject constructor(
                     customPrompt = settings.customPrompt,
                     appProfile = appProfile,
                     vocabulary = settings.personalDictionaryList(),
-                    textBeforeCursor = textBeforeCursor
+                    textBeforeCursor = textBeforeCursor,
+                    languageHint = settings.languagePromptHint()
                 )
             )
+            val polishMs = ((System.nanoTime() - polishStartNs) / 1_000_000L).coerceAtLeast(0L)
 
             val finalText = settings.applySnippets(polishResult.text)
             val appLabel = if (settings.smartPerAppTone) AppToneResolver.shortAppLabel(activePackage) else null
@@ -94,10 +103,24 @@ class DefaultTranscriptionRepository @Inject constructor(
                 else -> effectiveTone.label
             }
             val savedToneLabel = when (polishResult.status) {
-                com.flowvoice.app.data.remote.PolishStatus.RAW_FALLBACK -> "Raw"
-                com.flowvoice.app.data.remote.PolishStatus.FALLBACK_FAST_MODEL -> "$baseToneLabel · 20B"
-                com.flowvoice.app.data.remote.PolishStatus.POLISHED,
-                com.flowvoice.app.data.remote.PolishStatus.SKIPPED_EXACT -> baseToneLabel
+                PolishStatus.RAW_FALLBACK -> "Raw"
+                PolishStatus.FALLBACK_FAST_MODEL -> "$baseToneLabel · 20B"
+                PolishStatus.POLISHED,
+                PolishStatus.SKIPPED_EXACT -> baseToneLabel
+            }
+            val sttLabel = if (response.usedAccuracyFallback) {
+                "v3 ↑"
+            } else {
+                when (settings.sttModel) {
+                    SttModel.TURBO -> "v3-turbo"
+                    SttModel.ACCURATE -> "v3"
+                }
+            }
+            val polishLabel = when (polishResult.status) {
+                PolishStatus.POLISHED -> if (settings.polishModel == PolishModel.SMART) "120B" else "20B"
+                PolishStatus.FALLBACK_FAST_MODEL -> "20B ↓"
+                PolishStatus.RAW_FALLBACK -> "Raw"
+                PolishStatus.SKIPPED_EXACT -> "Exact"
             }
 
             val entity = TranscriptEntity(
@@ -105,7 +128,13 @@ class DefaultTranscriptionRepository @Inject constructor(
                 language = if (settings.isHinglish) "hinglish" else response.language,
                 durationSeconds = response.durationSeconds,
                 createdAtMillis = System.currentTimeMillis(),
-                toneLabel = savedToneLabel
+                toneLabel = savedToneLabel,
+                rawText = rawClean,
+                sttModelLabel = sttLabel,
+                polishModelLabel = polishLabel,
+                avgLogProb = response.avgLogProb,
+                sttMillis = sttMs,
+                polishMillis = if (polishResult.status == PolishStatus.SKIPPED_EXACT) 0L else polishMs
             )
             val id = transcriptDao.insert(entity)
             Result.success(entity.copy(id = id).toDomain())

@@ -120,6 +120,7 @@ fun HomeScreen(
     var hasMicPermission by remember { mutableStateOf(PermissionHelper.hasMicPermission(context)) }
     var hasOverlayPermission by remember { mutableStateOf(PermissionHelper.hasOverlayPermission(context)) }
     var isAccessibilityOn by remember { mutableStateOf(PermissionHelper.isAccessibilityEnabled(context)) }
+    var isBatteryUnrestricted by remember { mutableStateOf(PermissionHelper.isIgnoringBatteryOptimizations(context)) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -127,6 +128,7 @@ fun HomeScreen(
                 hasMicPermission = PermissionHelper.hasMicPermission(context)
                 hasOverlayPermission = PermissionHelper.hasOverlayPermission(context)
                 isAccessibilityOn = PermissionHelper.isAccessibilityEnabled(context)
+                isBatteryUnrestricted = PermissionHelper.isIgnoringBatteryOptimizations(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -290,13 +292,8 @@ fun HomeScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            val activeLang = when {
-                uiState.settings.isHinglish -> "Hinglish"
-                uiState.settings.languageCode.isBlank() -> "Auto"
-                else -> uiState.settings.languageCode.uppercase(Locale.US)
-            }
             Text(
-                text = "${uiState.settings.sttModel.label} · ${uiState.settings.toneMode.label} · $activeLang",
+                text = "${uiState.settings.sttModel.label} · ${uiState.settings.toneMode.label} · ${uiState.settings.shortLanguageSummary()}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -314,19 +311,25 @@ fun HomeScreen(
                 uiState.isRecording -> formatTimer(uiState.recordingSeconds)
                 else -> "Tap to speak"
             }
-            Text(
-                text = readoutText,
-                style = if (uiState.isRecording) {
-                    MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum")
-                } else {
-                    MaterialTheme.typography.bodyLarge
-                },
-                color = if (uiState.isRecording) {
-                    MaterialTheme.colorScheme.tertiary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-            )
+            AnimatedContent(
+                targetState = readoutText,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                label = "readout_fade"
+            ) { label ->
+                Text(
+                    text = label,
+                    style = if (uiState.isRecording) {
+                        MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum")
+                    } else {
+                        MaterialTheme.typography.bodyLarge
+                    },
+                    color = if (uiState.isRecording) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -568,6 +571,19 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Enable floating pill")
+                    }
+                }
+
+                if (!isBatteryUnrestricted) {
+                    TextButton(
+                        onClick = { PermissionHelper.openBatterySettings(context) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Keep pill alive · Set battery Unrestricted",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

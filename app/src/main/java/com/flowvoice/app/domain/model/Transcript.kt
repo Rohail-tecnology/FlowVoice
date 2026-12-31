@@ -11,10 +11,19 @@ data class Transcript(
     val language: String?,
     val durationSeconds: Double?,
     val createdAtMillis: Long,
-    val toneLabel: String = ToneMode.CLEAN.label
+    val toneLabel: String = ToneMode.CLEAN.label,
+    val rawText: String? = null,
+    val sttModelLabel: String? = null,
+    val polishModelLabel: String? = null,
+    val avgLogProb: Double? = null,
+    val sttMillis: Long? = null,
+    val polishMillis: Long? = null
 ) {
     val wordCount: Int
         get() = text.trim().split(WHITESPACE_REGEX).count { it.isNotEmpty() }
+
+    val hasDifferentRaw: Boolean
+        get() = !rawText.isNullOrBlank() && rawText.trim() != text.trim()
 
     fun formatMeta(prefix: String? = null): String = buildList {
         if (!prefix.isNullOrBlank()) add(prefix)
@@ -23,6 +32,20 @@ data class Transcript(
             add(String.format(Locale.US, "%.1fs", durationSeconds))
         }
     }.joinToString(" · ")
+
+    fun formatDiagnostics(): String? = buildList {
+        if (!sttModelLabel.isNullOrBlank()) {
+            val timing = sttMillis?.let { " ${it}ms" }.orEmpty()
+            add("STT $sttModelLabel$timing")
+        }
+        if (!polishModelLabel.isNullOrBlank()) {
+            val timing = polishMillis?.let { " ${it}ms" }.orEmpty()
+            add("Polish $polishModelLabel$timing")
+        }
+        if (avgLogProb != null && avgLogProb.isFinite()) {
+            add(String.format(Locale.US, "logp %.2f", avgLogProb))
+        }
+    }.joinToString(" · ").ifEmpty { null }
 }
 
 enum class SttModel(
@@ -228,11 +251,56 @@ data class DictationSettings(
     val smartPerAppTone: Boolean = true,
     val commandModeEnabled: Boolean = false
 ) {
-    val isHinglish: Boolean get() = languageCode == "hinglish"
+    fun selectedLanguageCodes(): Set<String> = languageCode
+        .split(',')
+        .map { it.trim().lowercase(Locale.US) }
+        .filter { it.isNotEmpty() }
+        .toSet()
 
-    fun whisperLanguageCode(): String? = when (languageCode.trim()) {
-        "", "hinglish" -> null
-        else -> languageCode.trim()
+    val isHinglish: Boolean
+        get() {
+            val codes = selectedLanguageCodes()
+            return "hinglish" in codes || ("en" in codes && "hi" in codes)
+        }
+
+    fun whisperLanguageCode(): String? {
+        val codes = selectedLanguageCodes()
+        if (codes.size != 1) return null
+        val only = codes.first()
+        return if (only == "hinglish") null else only
+    }
+
+    fun togglingLanguage(code: String): String {
+        val normalized = code.trim().lowercase(Locale.US)
+        if (normalized.isEmpty()) return ""
+        val current = selectedLanguageCodes().toMutableSet()
+        if (!current.add(normalized)) {
+            current.remove(normalized)
+        }
+        if (normalized == "hinglish" && "hinglish" in current) {
+            return "hinglish"
+        }
+        current.remove("hinglish")
+        val ordered = supportedLanguages.map { it.first }.filter { it.isNotEmpty() && it in current }
+        return ordered.joinToString(",")
+    }
+
+    fun shortLanguageSummary(): String {
+        val codes = selectedLanguageCodes()
+        if (codes.isEmpty()) return "Auto"
+        if (isHinglish && codes.size <= 2) return "Hinglish"
+        return codes.joinToString(" · ") { code ->
+            if (code == "hinglish") "Hinglish" else code.uppercase(Locale.US)
+        }
+    }
+
+    fun languagePromptHint(): String? {
+        val codes = selectedLanguageCodes()
+        if (codes.size <= 1 || isHinglish) return null
+        val names = codes.map { code ->
+            supportedLanguages.firstOrNull { it.first == code }?.second ?: code
+        }
+        return "Preserve spoken language (${names.joinToString(" / ")}) accurately without translating."
     }
 
     /**

@@ -83,7 +83,9 @@ fun HistoryScreen(
     val filtered = remember(transcripts, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) transcripts else transcripts.filter {
-            it.text.contains(q, ignoreCase = true) || it.toneLabel.contains(q, ignoreCase = true)
+            it.text.contains(q, ignoreCase = true) ||
+                it.toneLabel.contains(q, ignoreCase = true) ||
+                (it.rawText?.contains(q, ignoreCase = true) == true)
         }
     }
 
@@ -111,6 +113,8 @@ fun HistoryScreen(
 
     editingItem?.let { item ->
         var draft by remember(item.id) { mutableStateOf(item.text) }
+        var showingRaw by remember(item.id) { mutableStateOf(false) }
+        val diagnostics = remember(item) { item.formatDiagnostics() }
         ModalBottomSheet(
             onDismissRequest = { editingItem = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -164,6 +168,38 @@ fun HistoryScreen(
                     }
                 }
 
+                if (item.hasDifferentRaw) {
+                    val originalRaw = item.rawText.orEmpty()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = !showingRaw,
+                            onClick = {
+                                showingRaw = false
+                                draft = item.text
+                            },
+                            label = { Text("Polished") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                            )
+                        )
+                        FilterChip(
+                            selected = showingRaw,
+                            onClick = {
+                                showingRaw = true
+                                draft = originalRaw
+                            },
+                            label = { Text("Raw (Undo AI)") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                            )
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
@@ -172,6 +208,14 @@ fun HistoryScreen(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (diagnostics != null) {
+                    Text(
+                        text = diagnostics,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 Text(
                     text = "RE-POLISH WITH GROQ",
@@ -207,7 +251,8 @@ fun HistoryScreen(
                     TextButton(onClick = { editingItem = null }) { Text("Cancel") }
                     Button(
                         onClick = {
-                            onEditSave(item.id, draft, item.toneLabel)
+                            val saveLabel = if (showingRaw) "Raw" else item.toneLabel
+                            onEditSave(item.id, draft, saveLabel)
                             editingItem = null
                         },
                         enabled = draft.isNotBlank(),
@@ -408,10 +453,15 @@ private fun TranscriptRow(
                 overflow = TextOverflow.Ellipsis
             )
             val wordsLabel = if (transcript.wordCount == 1) "1 word" else "${transcript.wordCount} words"
+            val isDegraded = transcript.toneLabel == "Raw" || transcript.toneLabel.endsWith("· 20B")
             Text(
                 text = "${transcript.toneLabel} · $wordsLabel · $formattedDate",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isDegraded) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
