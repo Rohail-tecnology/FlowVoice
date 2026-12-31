@@ -31,7 +31,7 @@ data class SttResponse(
  * - Uses `verbose_json` segment metadata (`no_speech_prob`, `avg_logprob`, `compression_ratio`)
  *   to scrub silent hallucinations and repetition loops before text reaches the LLM polisher.
  * - Adaptive Accuracy Fallback: when on `whisper-large-v3-turbo` and confidence is low
- *   (`avg_logprob < -0.75`) or output scrubbed blank, automatically retries once on
+ *   (`avg_logprob < -0.85`) or output scrubbed blank, automatically retries once on
  *   `whisper-large-v3` (10.3% WER) and picks the higher-confidence result.
  */
 @Singleton
@@ -209,10 +209,9 @@ class GroqSttClient @Inject constructor(
 
             val isSilentHallucination = noSpeechProb > NO_SPEECH_DROP_THRESHOLD && avgLogProb < SILENT_LOGPROB_THRESHOLD
             val isRepetitionLoop = compressionRatio > MAX_COMPRESSION_RATIO
-            val isGarbledNoise = avgLogProb < GARBLE_LOGPROB_THRESHOLD
-            val isArtifact = isKnownHallucination(segText) && (noSpeechProb > 0.30 || segments.length() == 1)
+            val isArtifact = isKnownHallucination(segText) && noSpeechProb > ARTIFACT_NO_SPEECH_THRESHOLD
 
-            if (isSilentHallucination || isRepetitionLoop || isGarbledNoise || isArtifact) {
+            if (isSilentHallucination || isRepetitionLoop || isArtifact) {
                 continue
             }
 
@@ -224,9 +223,9 @@ class GroqSttClient @Inject constructor(
 
         val avgConfidence = if (totalWeight > 0) logProbWeightedSum / totalWeight else null
         val joined = keptTexts.joinToString(" ").replace(MULTI_SPACE_REGEX, " ").trim()
-        // If every segment was dropped as non-speech artifact, return blank so UI prompts cleanly.
+        // Never erase real speech if every segment was conservatively dropped — keep non-watermark fallbackText.
         val finalText = joined.ifEmpty {
-            if (fallbackText.isNotEmpty() && isKnownHallucination(fallbackText)) "" else ""
+            if (fallbackText.isNotEmpty() && !isKnownHallucination(fallbackText)) fallbackText else ""
         }
         return finalText to avgConfidence
     }
@@ -261,11 +260,11 @@ class GroqSttClient @Inject constructor(
         const val MAX_RETRIES = 1
         const val RETRY_DELAY_MS = 350L
 
-        const val LOW_CONFIDENCE_LOGPROB = -0.75
-        const val NO_SPEECH_DROP_THRESHOLD = 0.72
-        const val SILENT_LOGPROB_THRESHOLD = -0.55
-        const val GARBLE_LOGPROB_THRESHOLD = -1.25
-        const val MAX_COMPRESSION_RATIO = 2.4
+        const val LOW_CONFIDENCE_LOGPROB = -0.85
+        const val NO_SPEECH_DROP_THRESHOLD = 0.85
+        const val SILENT_LOGPROB_THRESHOLD = -0.90
+        const val ARTIFACT_NO_SPEECH_THRESHOLD = 0.45
+        const val MAX_COMPRESSION_RATIO = 2.8
 
         val WAV_MEDIA_TYPE = "audio/wav".toMediaType()
         val MULTI_SPACE_REGEX = Regex("\\s{2,}")
@@ -279,10 +278,7 @@ class GroqSttClient @Inject constructor(
             "like and subscribe",
             "amara.org",
             "www.mooji.org",
-            "mbc news",
-            "thank you",
-            "bye-bye",
-            "you"
+            "mbc news"
         )
     }
 }

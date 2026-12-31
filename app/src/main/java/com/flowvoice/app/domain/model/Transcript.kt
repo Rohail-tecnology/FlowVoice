@@ -214,23 +214,14 @@ data class DictationSettings(
     }
 
     /**
-     * Builds a concise style-steering prompt for Whisper (max 224 tokens per Groq docs).
-     * Uses natural example phrasing + dictionary vocabulary rather than meta-instructions
-     * so Whisper never echoes prompt words into short transcripts.
+     * Builds a concise vocabulary hint for Whisper (max 224 tokens per Groq docs).
+     * Includes only the user's personal dictionary terms — never fake sentences that Whisper
+     * could echo into short transcripts.
      */
     fun buildWhisperPrompt(): String? {
-        val parts = mutableListOf<String>()
-        if (isHinglish) {
-            parts.add("Haan yaar, main kal office aaunga. Let's meet at 4:00 PM to finalize the plan.")
-        } else if (removeFillers) {
-            parts.add("Hello, let's review the project updates today. Everything looks clear, right?")
-        }
         val terms = personalDictionaryList()
-        if (terms.isNotEmpty()) {
-            parts.add(terms.joinToString(", "))
-        }
-        val combined = parts.joinToString(" ").trim()
-        return combined.take(MAX_WHISPER_PROMPT_CHARS).ifBlank { null }
+        if (terms.isEmpty()) return null
+        return terms.joinToString(", ").take(MAX_WHISPER_PROMPT_CHARS).ifBlank { null }
     }
 
     fun personalDictionaryList(): List<String> = personalDictionary

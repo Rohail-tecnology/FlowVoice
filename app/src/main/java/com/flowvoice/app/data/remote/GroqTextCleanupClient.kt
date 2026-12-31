@@ -160,7 +160,7 @@ class GroqTextCleanupClient @Inject constructor(
 
         val payload = JSONObject().apply {
             put("model", modelId)
-            put("temperature", 0.15)
+            put("temperature", 0.0)
             put("max_completion_tokens", MAX_COMPLETION_TOKENS)
             put("reasoning_effort", reasoningEffort)
             put("include_reasoning", false)
@@ -266,8 +266,8 @@ class GroqTextCleanupClient @Inject constructor(
 You are FlowVoice, an elite voice-to-text editor. Turn raw spoken transcripts inside <transcript> into effortless, crisp, ready-to-send writing matching <mode>, <language>, and optional <app_context>.
 
 Core rules:
-1. Remove filler words (um, uh, er, ah, like, you know, basically, sort of) and false starts.
-2. Resolve self-corrections and backtracking cleanly — keep only the final intent (e.g. "Tuesday, actually no Wednesday" → "Wednesday").
+1. Remove filler words (um, uh, er, ah, like, you know, basically, sort of) and true false starts while keeping the full intended sentence intact.
+2. Resolve self-corrections cleanly by replacing ONLY the corrected part — NEVER drop surrounding words, verbs, or the rest of the sentence (e.g. "meet at 4:00 actually no at 3:30" → "Meet at 3:30.").
 3. Interpret spoken formatting commands when clearly intended ("new paragraph", "new line", "bullet point", "comma", "period", "question mark").
 4. Format spoken enumerations clearly as concise numbered or bulleted lists when there are 3+ items.
 5. Respect <vocabulary> for exact spellings of names, brands, and technical terms even if Whisper transcribed them phonetically.
@@ -276,8 +276,10 @@ Core rules:
 8. Output ONLY the final polished text. No quotes, tags, explanations, or preamble.
 
 Examples:
-- Input: "um hey so let's meet at uh four pm actually no make it three thirty tomorrow comma does that work question mark"
-  Output: "Hey, let's meet at 3:30 PM tomorrow. Does that work?"
+- Input: "meet at 4:00 actually no at 3:30"
+  Output: "Meet at 3:30."
+- Input: "um hey so let's meet on Tuesday actually no Wednesday comma does that work question mark"
+  Output: "Hey, let's meet on Wednesday. Does that work?"
 - Input: "we need three things first update the deck second email Priya and third book the conference room"
   Output: "We need three things:\n1. Update the deck\n2. Email Priya\n3. Book the conference room"
 - Input (Hinglish): "मैं कल चार बजे मिलूँगा actually नहीं पांच बजे"
