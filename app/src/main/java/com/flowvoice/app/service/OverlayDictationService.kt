@@ -869,7 +869,8 @@ class OverlayDictationService : Service() {
         commandExistingText = existing
         pendingTargetSnapshot = targetSnapshot
         pendingBeforeCursor = beforeCursor
-        pendingActivePackage = FlowVoiceAccessibilityService.activePackageName.value
+        pendingActivePackage = targetSnapshot?.packageName?.takeIf { it.isNotBlank() }
+            ?: FlowVoiceAccessibilityService.activePackageName.value
 
         val settings = secureKeyStore.loadSettings()
         val tone = AppToneResolver.resolveTone(pendingActivePackage, settings.toneMode, settings.smartPerAppTone)
@@ -983,12 +984,22 @@ class OverlayDictationService : Service() {
                             expectedTarget = expectedTarget
                         )
                         pillState = PillState.IDLE
-                        val msg = when (result) {
+                        val baseMsg = when (result) {
                             FlowVoiceAccessibilityService.WriteResult.INSERTED -> "Inserted"
                             FlowVoiceAccessibilityService.WriteResult.TARGET_CHANGED -> "Copied"
                             FlowVoiceAccessibilityService.WriteResult.FAILED -> "Copied"
                         }
-                        showFeedbackPill(msg, isSuccess = true)
+                        val label = transcript.toneLabel
+                        val degradedSuffix = when {
+                            label == "Raw" -> " · Raw"
+                            label.endsWith("· 20B") -> " · 20B"
+                            else -> ""
+                        }
+                        showFeedbackPill(
+                            text = baseMsg + degradedSuffix,
+                            isSuccess = true,
+                            degraded = degradedSuffix.isNotEmpty()
+                        )
                     }
                     .onFailure { error ->
                         pillState = PillState.IDLE
@@ -1100,7 +1111,7 @@ class OverlayDictationService : Service() {
         }
     }
 
-    private fun showFeedbackPill(text: String, isSuccess: Boolean) {
+    private fun showFeedbackPill(text: String, isSuccess: Boolean, degraded: Boolean = false) {
         isShowingFeedback = true
         liveDot?.apply {
             setRunning(false)
@@ -1115,8 +1126,13 @@ class OverlayDictationService : Service() {
             visibility = View.GONE
         }
 
+        val mode = when {
+            !isSuccess -> CapsuleMode.ERROR
+            degraded -> CapsuleMode.COMMAND
+            else -> CapsuleMode.SUCCESS
+        }
         pillBody?.apply {
-            setMode(if (isSuccess) CapsuleMode.SUCCESS else CapsuleMode.ERROR)
+            setMode(mode)
             setAnimated(false)
         }
         (pillBody?.getChildAt(0) as? LinearLayout)?.apply {
@@ -1139,7 +1155,7 @@ class OverlayDictationService : Service() {
 
         resetJob?.cancel()
         resetJob = scope.launch {
-            delay(if (isSuccess) FEEDBACK_HOLD_MS else FEEDBACK_ERROR_HOLD_MS)
+            delay(if (isSuccess && !degraded) FEEDBACK_HOLD_MS else FEEDBACK_ERROR_HOLD_MS)
             isShowingFeedback = false
             if (pillState == PillState.IDLE) {
                 collapseToOrb()

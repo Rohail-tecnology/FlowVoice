@@ -33,6 +33,8 @@ class SecureKeyStore @Inject constructor(
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val keyLock = Any()
+    private var keyCacheLoaded = false
+    private var cachedApiKey: String? = null
 
     fun hasApiKey(): Boolean = !getApiKey().isNullOrBlank()
 
@@ -50,6 +52,8 @@ class SecureKeyStore @Inject constructor(
                 .putString(KEY_API_KEY_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
                 .commit()
             check(saved) { "Could not persist encrypted API key." }
+            cachedApiKey = cleaned
+            keyCacheLoaded = true
         }.recoverCatching {
             throw IllegalStateException("Could not encrypt API key on this device. Please try again.")
         }
@@ -70,16 +74,25 @@ class SecureKeyStore @Inject constructor(
     }
 
     fun getApiKey(): String? = synchronized(keyLock) {
+        if (keyCacheLoaded) return@synchronized cachedApiKey
+
         val ivEncoded = prefs.getString(KEY_API_KEY_IV, null)
         val dataEncoded = prefs.getString(KEY_API_KEY_DATA, null)
-        if (ivEncoded == null || dataEncoded == null) return@synchronized null
+        if (ivEncoded == null || dataEncoded == null) {
+            cachedApiKey = null
+            keyCacheLoaded = true
+            return@synchronized null
+        }
 
         return@synchronized try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val iv = Base64.decode(ivEncoded, Base64.NO_WRAP)
             val encrypted = Base64.decode(dataEncoded, Base64.NO_WRAP)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-            String(cipher.doFinal(encrypted), Charsets.UTF_8).takeIf { it.isNotBlank() }
+            val decrypted = String(cipher.doFinal(encrypted), Charsets.UTF_8).takeIf { it.isNotBlank() }
+            cachedApiKey = decrypted
+            keyCacheLoaded = true
+            decrypted
         } catch (e: Exception) {
             // Only clear stored key on permanent Keystore invalidation or corrupted ciphertext —
             // never wipe the user's key on a transient post-boot ProviderException.
@@ -91,7 +104,9 @@ class SecureKeyStore @Inject constructor(
         }
     }
 
-    fun clearApiKey() {
+    fun clearApiKey() = synchronized(keyLock) {
+        cachedApiKey = null
+        keyCacheLoaded = true
         prefs.edit().remove(KEY_API_KEY_IV).remove(KEY_API_KEY_DATA).apply()
     }
 

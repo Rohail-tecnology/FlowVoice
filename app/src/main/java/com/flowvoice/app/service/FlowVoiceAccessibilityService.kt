@@ -134,7 +134,7 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         try {
             val candidate = focused ?: sourceNode
             val candidatePkg = candidate?.packageName?.toString()
-            if (eventPackage.isNullOrBlank() && !candidatePkg.isNullOrBlank() && !isImeOrSystemChrome(candidatePkg)) {
+            if (!candidatePkg.isNullOrBlank() && !isImeOrSystemChrome(candidatePkg)) {
                 _activePackageName.value = if (candidatePkg == packageName) null else candidatePkg
             }
             _isTextInputFocused.value = isEditableNonSensitive(candidate)
@@ -189,7 +189,12 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
     private fun isImeOrSystemChrome(pkg: String): Boolean {
         if (pkg == packageName) return true
         val lower = pkg.lowercase()
-        return lower == "com.android.systemui" ||
+        return lower == "android" ||
+            lower == "com.android.systemui" ||
+            lower == "com.google.android.gms" ||
+            lower == "com.android.permissioncontroller" ||
+            lower == "com.miui.securitycenter" ||
+            lower == "com.samsung.android.app.cocktailbarservice" ||
             lower.contains("inputmethod") ||
             lower.contains("honeyboard") ||
             lower.contains("swiftkey") ||

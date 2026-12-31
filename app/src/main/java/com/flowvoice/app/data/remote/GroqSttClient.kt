@@ -75,8 +75,13 @@ internal fun JSONObject.optNonNullString(key: String): String =
  */
 @Singleton
 class GroqSttClient @Inject constructor(
-    private val httpClient: OkHttpClient
+    baseHttpClient: OkHttpClient
 ) {
+    private val httpClient: OkHttpClient = baseHttpClient.newBuilder()
+        .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(35, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
     suspend fun verifyApiKey(apiKey: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmedKey = apiKey.trim()
@@ -302,7 +307,7 @@ class GroqSttClient @Inject constructor(
         const val MAX_RETRIES = 1
         const val RETRY_DELAY_MS = 350L
 
-        const val LOW_CONFIDENCE_LOGPROB = -0.60
+        const val LOW_CONFIDENCE_LOGPROB = -0.80
         const val NO_SPEECH_DROP_THRESHOLD = 0.85
         const val SILENT_LOGPROB_THRESHOLD = -0.90
         const val ARTIFACT_NO_SPEECH_THRESHOLD = 0.45

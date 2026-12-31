@@ -72,7 +72,7 @@ class DefaultTranscriptionRepository @Inject constructor(
                 smartPerAppEnabled = settings.smartPerAppTone
             )
 
-            val (polished, wasPolished) = groqTextCleanupClient.polish(
+            val polishResult = groqTextCleanupClient.polish(
                 rawTranscript = response.text,
                 apiKey = apiKey,
                 context = PolishContext(
@@ -87,12 +87,17 @@ class DefaultTranscriptionRepository @Inject constructor(
                 )
             )
 
-            val finalText = settings.applySnippets(polished)
+            val finalText = settings.applySnippets(polishResult.text)
             val appLabel = if (settings.smartPerAppTone) AppToneResolver.shortAppLabel(activePackage) else null
-            val savedToneLabel = when {
-                !wasPolished && effectiveTone != ToneMode.EXACT -> "Raw"
-                appLabel != null && effectiveTone != settings.toneMode -> "${effectiveTone.label} · $appLabel"
+            val baseToneLabel = when {
+                appLabel != null -> "${effectiveTone.label} · $appLabel"
                 else -> effectiveTone.label
+            }
+            val savedToneLabel = when (polishResult.status) {
+                com.flowvoice.app.data.remote.PolishStatus.RAW_FALLBACK -> "Raw"
+                com.flowvoice.app.data.remote.PolishStatus.FALLBACK_FAST_MODEL -> "$baseToneLabel · 20B"
+                com.flowvoice.app.data.remote.PolishStatus.POLISHED,
+                com.flowvoice.app.data.remote.PolishStatus.SKIPPED_EXACT -> baseToneLabel
             }
 
             val entity = TranscriptEntity(

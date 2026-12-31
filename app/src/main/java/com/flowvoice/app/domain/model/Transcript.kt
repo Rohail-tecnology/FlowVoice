@@ -123,7 +123,10 @@ object AppToneResolver {
         "com.yahoo.mobile.client.android.mail",
         "com.readdle.spark"
     )
-    private val workEmailSegments = setOf("outlook", "gmail", "protonmail", "ymail", "webmail", "email", "mailapp")
+    private val workEmailSegments = setOf(
+        "outlook", "gmail", "protonmail", "ymail", "webmail", "email", "mailapp",
+        "mail", "zoho", "fastmail", "spark", "thunderbird", "k9", "gmx"
+    )
     private val workChatSegments = setOf("slack", "teams", "asana", "linear", "jira")
     private val docsSegments = setOf("docs", "notion", "obsidian", "evernote", "onenote")
     private val docsExact = setOf("com.google.android.keep")
@@ -163,15 +166,15 @@ object AppToneResolver {
         val segs = segmentsOf(pkg)
         return when {
             segs.any { it in setOf("whatsapp", "telegram", "signal", "messenger", "messaging", "mms", "sms") } ->
-                "Messaging chat (WhatsApp/SMS): keep it natural, warm, and concise; avoid stiff email sign-offs or overly formal phrasing."
+                "Messaging chat (WhatsApp/SMS): keep it natural, warm, and concise; avoid stiff email sign-offs or overly formal phrasing. Still format spoken lists clearly with 1./2./3. or '- '."
             segs.any { it in setOf("instagram", "snapchat", "threads", "twitter") } ->
-                "Social/DM app: punchy, conversational, natural phrasing."
+                "Social/DM app: punchy, conversational, natural phrasing. Still format spoken lists clearly with 1./2./3. or '- '."
             pkg in workEmailExact || segs.any { it in workEmailSegments } ->
-                "Email app: clear paragraphs, polished grammar, proper capitalization and punctuation; break greeting/body/sign-off onto separate lines when spoken."
+                "Email app: clear paragraphs, polished grammar, proper capitalization and punctuation; break greeting/body/sign-off onto separate lines when spoken, and format spoken lists cleanly."
             segs.any { it in workChatSegments } ->
-                "Team work chat (Slack/Teams): crisp, direct, scannable; format multi-item updates cleanly."
+                "Team work chat (Slack/Teams): crisp, direct, scannable; format multi-item updates cleanly as numbered or bulleted lists."
             segs.any { it in socialProSegments } ->
-                "LinkedIn: articulate, engaging, professional tone with clean paragraph breaks."
+                "LinkedIn: articulate, engaging, professional tone with clean paragraph breaks and lists when spoken."
             pkg in docsExact || segs.any { it in docsSegments } ->
                 "Notes/Docs app: clean structured prose; format spoken enumerations as clean bullet or numbered lists."
             pkg in aiPromptExact || segs.any { it in aiPromptSegments } ->
@@ -191,6 +194,8 @@ object AppToneResolver {
             "instagram" in segs -> "Instagram"
             "slack" in segs -> "Slack"
             "outlook" in segs -> "Outlook"
+            "protonmail" in segs || pkg.startsWith("me.proton.android.mail") -> "Proton Mail"
+            pkg in workEmailExact || segs.any { it in workEmailSegments } -> "Mail"
             "linkedin" in segs -> "LinkedIn"
             "discord" in segs -> "Discord"
             "notion" in segs -> "Notion"
