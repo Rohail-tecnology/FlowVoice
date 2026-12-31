@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -116,6 +118,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
@@ -145,7 +148,11 @@ fun SettingsScreen(
                     label = { Text(if (uiState.hasApiKey) "Replace API key" else "Groq API key (gsk_…)") },
                     singleLine = true,
                     visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done
+                    ),
                     keyboardActions = KeyboardActions(
                         onDone = {
                             if (apiKeyInput.isNotBlank()) {
@@ -174,6 +181,7 @@ fun SettingsScreen(
                         onClick = {
                             onSaveApiKey(apiKeyInput)
                             apiKeyInput = ""
+                            showApiKey = false
                         },
                         enabled = apiKeyInput.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(
@@ -392,10 +400,14 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    text = if (settings.isHinglish) {
-                        "Mixed Hindi-English written naturally in Roman letters."
-                    } else {
-                        "Auto-detects spoken language smoothly."
+                    text = when {
+                        settings.isHinglish -> "Mixed Hindi-English written naturally in Roman letters."
+                        settings.languageCode.isBlank() -> "Auto-detects spoken language smoothly."
+                        else -> {
+                            val label = DictationSettings.supportedLanguages
+                                .firstOrNull { it.first == settings.languageCode }?.second ?: settings.languageCode
+                            "Locked to $label for sharper recognition accuracy."
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -403,8 +415,8 @@ fun SettingsScreen(
             }
             SettingsDivider()
             SettingsToggleRow(
-                title = "Clean style hint",
-                subtitle = "Guides Whisper toward crisp punctuation before polish.",
+                title = "Remove filler words",
+                subtitle = "Strips um, uh, and stutters during AI polish.",
                 checked = settings.removeFillers,
                 onCheckedChange = onRemoveFillersChange
             )
@@ -516,7 +528,7 @@ fun SettingsScreen(
                 modifier = Modifier.size(15.dp).padding(top = 1.dp)
             )
             Text(
-                text = "FlowVoice never logs keystrokes, never reads passwords, deletes audio right after transcription, and calls Groq directly over HTTPS with your own encrypted key.",
+                text = "FlowVoice blocks password, PIN, OTP, and password-manager fields, never logs keystrokes, deletes audio right after transcription, and calls Groq directly over HTTPS with your own encrypted key. When polishing in another app, up to 160 chars before the cursor may be sent for seamless continuation.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

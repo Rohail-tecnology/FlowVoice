@@ -1,5 +1,3 @@
-import java.util.Properties
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -7,15 +5,6 @@ plugins {
     id("com.google.dagger.hilt.android")
     id("com.google.devtools.ksp")
 }
-
-val localProps = Properties().apply {
-    val file = rootProject.file("local.properties")
-    if (file.exists()) file.inputStream().use(::load)
-}
-val debugGroqKey = (localProps.getProperty("GROQ_API_KEY") ?: "")
-    .trim()
-    .replace("\\", "\\\\")
-    .replace("\"", "\\\"")
 
 android {
     namespace = "com.flowvoice.app"
@@ -25,22 +14,31 @@ android {
         applicationId = "com.flowvoice.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.5.1"
-        buildConfigField("String", "DEFAULT_GROQ_API_KEY", "\"\"")
+        versionCode = 11
+        versionName = "0.5.2"
     }
 
     buildTypes {
         debug {
-            buildConfigField("String", "DEFAULT_GROQ_API_KEY", "\"$debugGroqKey\"")
+            isMinifyEnabled = false
         }
         release {
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            vcsInfo {
+                include = false
+            }
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += "DebugProbesKt.bin"
         }
     }
 

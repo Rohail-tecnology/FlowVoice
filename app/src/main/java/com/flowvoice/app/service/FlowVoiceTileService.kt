@@ -10,8 +10,8 @@ import com.flowvoice.app.ui.util.PermissionHelper
 
 /**
  * Android Quick Settings Tile letting users summon or dismiss the FlowVoice pill in 1 tap.
- * Passes explicit target state on click to avoid async flicker, and opens MainActivity if
- * required permissions aren't granted yet.
+ * Guards start actions behind `unlockAndRun` when the device is locked and syncs tile state
+ * strictly to actual service startup success.
  */
 class FlowVoiceTileService : TileService() {
 
@@ -22,6 +22,17 @@ class FlowVoiceTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        val action = {
+            handleToggle()
+        }
+        if (isLocked) {
+            unlockAndRun(action)
+        } else {
+            action()
+        }
+    }
+
+    private fun handleToggle() {
         val running = OverlayDictationService.isRunning.value
         when {
             running -> {
@@ -29,8 +40,8 @@ class FlowVoiceTileService : TileService() {
                 syncTile(active = false)
             }
             PermissionHelper.hasMicPermission(this) && PermissionHelper.hasOverlayPermission(this) -> {
-                OverlayDictationService.start(this)
-                syncTile(active = true)
+                val started = OverlayDictationService.start(this)
+                syncTile(active = started)
             }
             else -> {
                 val launch = Intent(this, MainActivity::class.java).apply {
@@ -43,10 +54,10 @@ class FlowVoiceTileService : TileService() {
                         launch,
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                     )
-                    startActivityAndCollapse(pi)
+                    runCatching { startActivityAndCollapse(pi) }
                 } else {
                     @Suppress("DEPRECATION")
-                    startActivityAndCollapse(launch)
+                    runCatching { startActivityAndCollapse(launch) }
                 }
             }
         }

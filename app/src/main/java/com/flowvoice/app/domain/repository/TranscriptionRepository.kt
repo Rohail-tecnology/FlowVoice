@@ -12,7 +12,8 @@ interface TranscriptionRepository {
         audioFile: File,
         settings: DictationSettings,
         activePackage: String? = null,
-        textBeforeCursor: String? = null
+        textBeforeCursor: String? = null,
+        retainOnFailure: Boolean = false
     ): Result<Transcript>
 
     suspend fun executeVoiceCommand(

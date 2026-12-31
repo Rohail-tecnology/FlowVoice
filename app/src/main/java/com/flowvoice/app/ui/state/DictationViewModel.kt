@@ -50,7 +50,7 @@ class DictationViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(
         DictationUiState(
-            hasApiKey = secureKeyStore.hasApiKey(),
+            hasApiKey = false,
             settings = secureKeyStore.loadSettings()
         )
     )
@@ -58,11 +58,15 @@ class DictationViewModel @Inject constructor(
     val amplitude: StateFlow<Float> = voiceRecorder.amplitude
 
     private var timerJob: Job? = null
+    private var limitJob: Job? = null
     private var pendingRetryFile: File? = null
+    private var activeSessionId: Long? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             voiceRecorder.pruneStaleFiles()
+            val hasKey = secureKeyStore.hasApiKey()
+            _uiState.update { it.copy(hasApiKey = hasKey) }
         }
         viewModelScope.launch {
             repository.observeHistory().collect { items ->
@@ -88,7 +92,11 @@ class DictationViewModel @Inject constructor(
 
     fun cancelRecording() {
         stopTimer()
-        voiceRecorder.cancel()
+        val sessionId = activeSessionId
+        activeSessionId = null
+        if (sessionId != null) {
+            voiceRecorder.cancel(sessionId)
+        }
         _uiState.update {
             it.copy(isRecording = false, recordingSeconds = 0, errorMessage = null)
         }
@@ -110,39 +118,47 @@ class DictationViewModel @Inject constructor(
     }
 
     private fun startRecording() {
-        if (!secureKeyStore.hasApiKey()) {
-            _uiState.update { it.copy(errorMessage = "Add your Groq API key in Studio before recording.") }
-            return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!secureKeyStore.hasApiKey()) {
+                _uiState.update { it.copy(hasApiKey = false, errorMessage = "Add your Groq API key in Studio before recording.") }
+                return@launch
+            }
+            voiceRecorder.start()
+                .onSuccess { sessionId ->
+                    activeSessionId = sessionId
+                    discardPendingRetry()
+                    _uiState.update {
+                        it.copy(isRecording = true, recordingSeconds = 0, errorMessage = null)
+                    }
+                    startTimerAndLimitWatcher()
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(errorMessage = error.message ?: "Could not start recording.")
+                    }
+                }
         }
-        discardPendingRetry()
-        voiceRecorder.start()
-            .onSuccess {
-                _uiState.update {
-                    it.copy(isRecording = true, recordingSeconds = 0, errorMessage = null)
-                }
-                startTimer()
-            }
-            .onFailure { error ->
-                _uiState.update {
-                    it.copy(errorMessage = error.message ?: "Could not start recording.")
-                }
-            }
     }
 
     private fun stopAndTranscribe() {
         stopTimer()
-        val audioFile = voiceRecorder.stop()
-            .getOrElse { error ->
-                _uiState.update {
-                    it.copy(
-                        isRecording = false,
-                        recordingSeconds = 0,
-                        errorMessage = error.message ?: "Recording failed."
-                    )
+        val sessionId = activeSessionId
+        activeSessionId = null
+        _uiState.update { it.copy(isRecording = false, recordingSeconds = 0, isTranscribing = true, errorMessage = null) }
+
+        viewModelScope.launch {
+            val audioFile = voiceRecorder.stop(sessionId)
+                .getOrElse { error ->
+                    _uiState.update {
+                        it.copy(
+                            isTranscribing = false,
+                            errorMessage = error.message ?: "Recording failed."
+                        )
+                    }
+                    return@launch
                 }
-                return
-            }
-        uploadAudioFile(audioFile)
+            uploadAudioFile(audioFile)
+        }
     }
 
     private fun uploadAudioFile(audioFile: File) {
@@ -159,7 +175,11 @@ class DictationViewModel @Inject constructor(
 
         val currentSettings = _uiState.value.settings
         viewModelScope.launch {
-            repository.transcribeAndSave(audioFile, currentSettings)
+            repository.transcribeAndSave(
+                audioFile = audioFile,
+                settings = currentSettings,
+                retainOnFailure = true
+            )
                 .onSuccess { transcript ->
                     pendingRetryFile = null
                     _uiState.update {
@@ -184,13 +204,13 @@ class DictationViewModel @Inject constructor(
     }
 
     fun testApiKey(candidate: String) {
-        val keyToTest = candidate.trim().ifEmpty { secureKeyStore.getApiKey().orEmpty() }
-        if (keyToTest.isEmpty()) {
-            _uiState.update { it.copy(keyTestOk = false, keyTestMessage = "Enter a key first.") }
-            return
-        }
         _uiState.update { it.copy(isTestingKey = true, keyTestOk = null, keyTestMessage = null) }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            val keyToTest = candidate.trim().ifEmpty { secureKeyStore.getApiKey().orEmpty() }
+            if (keyToTest.isEmpty()) {
+                _uiState.update { it.copy(isTestingKey = false, keyTestOk = false, keyTestMessage = "Enter a key first.") }
+                return@launch
+            }
             groqSttClient.verifyApiKey(keyToTest)
                 .onSuccess {
                     _uiState.update {
@@ -205,22 +225,36 @@ class DictationViewModel @Inject constructor(
         }
     }
 
-    fun saveApiKey(rawKey: String) {
+    fun saveApiKey(rawKey: String, onDone: (String) -> Unit) {
         val cleaned = rawKey.trim()
         if (cleaned.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "Please enter a valid Groq API key.") }
+            val msg = "Please enter a valid Groq API key."
+            _uiState.update { it.copy(errorMessage = msg) }
+            onDone(msg)
             return
         }
-        secureKeyStore.saveApiKey(cleaned)
-        _uiState.update {
-            it.copy(hasApiKey = true, errorMessage = null, keyTestOk = null, keyTestMessage = null)
+        viewModelScope.launch(Dispatchers.IO) {
+            secureKeyStore.saveApiKey(cleaned)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(hasApiKey = true, errorMessage = null, keyTestOk = null, keyTestMessage = null)
+                    }
+                    onDone("API key encrypted and saved.")
+                }
+                .onFailure { error ->
+                    val msg = error.message ?: "Could not save API key."
+                    _uiState.update { it.copy(errorMessage = msg) }
+                    onDone(msg)
+                }
         }
     }
 
     fun clearApiKey() {
-        secureKeyStore.clearApiKey()
-        _uiState.update {
-            it.copy(hasApiKey = secureKeyStore.hasApiKey(), keyTestOk = null, keyTestMessage = null)
+        viewModelScope.launch(Dispatchers.IO) {
+            secureKeyStore.clearApiKey()
+            _uiState.update {
+                it.copy(hasApiKey = false, keyTestOk = null, keyTestMessage = null)
+            }
         }
     }
 
@@ -279,12 +313,20 @@ class DictationViewModel @Inject constructor(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
-    private fun startTimer() {
+    private fun startTimerAndLimitWatcher() {
         timerJob?.cancel()
+        limitJob?.cancel()
         timerJob = viewModelScope.launch {
             while (true) {
                 delay(1_000L)
                 _uiState.update { it.copy(recordingSeconds = it.recordingSeconds + 1) }
+            }
+        }
+        limitJob = viewModelScope.launch {
+            voiceRecorder.reachedLimit.collect { hitLimit ->
+                if (hitLimit && _uiState.value.isRecording && activeSessionId != null) {
+                    stopAndTranscribe()
+                }
             }
         }
     }
@@ -292,14 +334,17 @@ class DictationViewModel @Inject constructor(
     private fun stopTimer() {
         timerJob?.cancel()
         timerJob = null
+        limitJob?.cancel()
+        limitJob = null
     }
 
     override fun onCleared() {
         stopTimer()
-        if (_uiState.value.isRecording) {
-            voiceRecorder.cancel()
+        activeSessionId?.let { voiceRecorder.cancel(it) }
+        activeSessionId = null
+        if (!_uiState.value.isTranscribing) {
+            pendingRetryFile?.delete()
         }
-        pendingRetryFile?.delete()
         super.onCleared()
     }
 }

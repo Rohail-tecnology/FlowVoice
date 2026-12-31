@@ -4,12 +4,17 @@ import com.flowvoice.app.domain.model.DictationSettings
 import com.flowvoice.app.domain.model.SttModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -17,6 +22,8 @@ import java.io.IOException
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class SttResponse(
     val text: String,
@@ -26,13 +33,45 @@ data class SttResponse(
     val usedAccuracyFallback: Boolean = false
 )
 
+private class NonRetryableHttpException(message: String) : IOException(message)
+
+internal suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (!cont.isCancelled) cont.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            if (cont.isCancelled) {
+                response.close()
+                return
+            }
+            cont.resume(response)
+        }
+    })
+}
+
+internal fun ResponseBody.readBoundedUtf8(maxBytes: Long): String {
+    val source = source()
+    source.request(maxBytes + 1)
+    if (source.buffer.size > maxBytes) {
+        throw IOException("Response from Groq exceeded safe size limit.")
+    }
+    return source.buffer.readUtf8()
+}
+
+internal fun JSONObject.optNonNullString(key: String): String =
+    if (isNull(key)) "" else optString(key, "")
+
 /**
  * Advanced Groq Speech-to-Text engine (`POST /openai/v1/audio/transcriptions`):
- * - Uses `verbose_json` segment metadata (`no_speech_prob`, `avg_logprob`, `compression_ratio`)
- *   to scrub silent hallucinations and repetition loops before text reaches the LLM polisher.
+ * - Uses cancellable OkHttp calls and bounded JSON reads to prevent leaks and OOMs.
+ * - Uses `verbose_json` segment metadata conservatively to scrub true silent hallucinations and
+ *   repetition loops without ever dropping quiet or accented speech.
  * - Adaptive Accuracy Fallback: when on `whisper-large-v3-turbo` and confidence is low
- *   (`avg_logprob < -0.85`) or output scrubbed blank, automatically retries once on
- *   `whisper-large-v3` (10.3% WER) and picks the higher-confidence result.
+ *   (`avg_logprob < -0.85`) or output scrubbed blank, retries once on `whisper-large-v3`
+ *   (10.3% WER) and picks the higher-confidence result.
  */
 @Singleton
 class GroqSttClient @Inject constructor(
@@ -47,9 +86,9 @@ class GroqSttClient @Inject constructor(
                 .header("Authorization", "Bearer $trimmedKey")
                 .get()
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException(friendlyHttpError(response.code))
+                    throw NonRetryableHttpException(friendlyHttpError(response.code))
                 }
             }
         }
@@ -130,24 +169,25 @@ class GroqSttClient @Inject constructor(
         var lastError: IOException? = null
         for (attempt in 0..MAX_RETRIES) {
             try {
-                httpClient.newCall(request).execute().use { response ->
+                httpClient.newCall(request).awaitResponse().use { response ->
                     if (!response.isSuccessful) {
                         val code = response.code
-                        val err = IOException(friendlyHttpError(code))
                         if (attempt < MAX_RETRIES && isTransientStatus(code)) {
-                            lastError = err
+                            lastError = IOException(friendlyHttpError(code))
                         } else {
-                            throw err
+                            throw NonRetryableHttpException(friendlyHttpError(code))
                         }
                     } else {
-                        val rawJson = response.body?.string()
-                            ?: throw IOException("Empty response from Groq STT.")
+                        val rawJson = response.body?.readBoundedUtf8(MAX_RESPONSE_BYTES)
+                            ?: throw NonRetryableHttpException("Empty response from Groq STT.")
                         return parseResponse(rawJson)
                     }
                 }
+            } catch (nonRetryable: NonRetryableHttpException) {
+                throw nonRetryable
             } catch (io: IOException) {
                 lastError = io
-                if (attempt >= MAX_RETRIES || !isRetryableIoError(io)) throw io
+                if (attempt >= MAX_RETRIES) throw io
             }
             delay(RETRY_DELAY_MS)
         }
@@ -156,17 +196,11 @@ class GroqSttClient @Inject constructor(
 
     private fun isTransientStatus(code: Int): Boolean = code == 502 || code == 503 || code == 504
 
-    private fun isRetryableIoError(error: IOException): Boolean =
-        error.message?.startsWith("Invalid or unauthorized") != true &&
-            error.message?.startsWith("Audio clip is too large") != true &&
-            error.message?.startsWith("Groq rate limit") != true &&
-            error.message?.startsWith("Audio could not be processed") != true
-
     private fun parseResponse(rawJson: String): SttResponse {
         val json = runCatching { JSONObject(rawJson) }
-            .getOrElse { throw IOException("Unexpected response from Groq STT.") }
-        val fallbackText = json.optString("text", "").trim()
-        val language = json.optString("language", "").ifBlank { null }
+            .getOrElse { throw NonRetryableHttpException("Unexpected response from Groq STT.") }
+        val fallbackText = json.optNonNullString("text").trim()
+        val language = json.optNonNullString("language").trim().ifBlank { null }
         val rawDuration = if (json.has("duration") && !json.isNull("duration")) {
             json.optDouble("duration")
         } else {
@@ -190,18 +224,21 @@ class GroqSttClient @Inject constructor(
     }
 
     /**
-     * Filters low-confidence, non-speech, and repetition-loop segments using Whisper's own
-     * segment-level diagnostics from Groq `verbose_json`.
+     * Filters only clear non-speech hallucinations, repetition loops, and known watermarks using
+     * Whisper's `verbose_json` segment metadata. If segments existed and all were rejected as
+     * artifacts, returns blank so adaptive `whisper-large-v3` fallback can retry cleanly.
      */
     private fun filterSegments(segments: JSONArray, fallbackText: String): Pair<String, Double?> {
         val keptTexts = mutableListOf<String>()
         var logProbWeightedSum = 0.0
         var totalWeight = 0
+        var sawNonEmptySegment = false
 
         for (i in 0 until segments.length()) {
             val seg = segments.optJSONObject(i) ?: continue
-            val segText = seg.optString("text", "").trim()
+            val segText = seg.optNonNullString("text").trim()
             if (segText.isEmpty()) continue
+            sawNonEmptySegment = true
 
             val noSpeechProb = seg.optDouble("no_speech_prob", 0.0).let { if (it.isFinite()) it else 0.0 }
             val avgLogProb = seg.optDouble("avg_logprob", -0.2).let { if (it.isFinite()) it else -0.2 }
@@ -223,9 +260,10 @@ class GroqSttClient @Inject constructor(
 
         val avgConfidence = if (totalWeight > 0) logProbWeightedSum / totalWeight else null
         val joined = keptTexts.joinToString(" ").replace(MULTI_SPACE_REGEX, " ").trim()
-        // Never erase real speech if every segment was conservatively dropped — keep non-watermark fallbackText.
-        val finalText = joined.ifEmpty {
-            if (fallbackText.isNotEmpty() && !isKnownHallucination(fallbackText)) fallbackText else ""
+        val finalText = when {
+            joined.isNotEmpty() -> joined
+            !sawNonEmptySegment -> scrubStandaloneHallucination(fallbackText)
+            else -> ""
         }
         return finalText to avgConfidence
     }
@@ -257,6 +295,7 @@ class GroqSttClient @Inject constructor(
         const val STT_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
         const val MODELS_ENDPOINT = "https://api.groq.com/openai/v1/models"
         const val MAX_AUDIO_BYTES = 25L * 1024L * 1024L
+        const val MAX_RESPONSE_BYTES = 2L * 1024L * 1024L
         const val MAX_RETRIES = 1
         const val RETRY_DELAY_MS = 350L
 

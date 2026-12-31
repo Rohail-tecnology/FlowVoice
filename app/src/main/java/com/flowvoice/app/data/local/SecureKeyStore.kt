@@ -2,9 +2,9 @@ package com.flowvoice.app.data.local
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import com.flowvoice.app.BuildConfig
 import com.flowvoice.app.domain.model.BubbleMode
 import com.flowvoice.app.domain.model.DictationSettings
 import com.flowvoice.app.domain.model.PolishModel
@@ -12,7 +12,10 @@ import com.flowvoice.app.domain.model.SttModel
 import com.flowvoice.app.domain.model.ThemeMode
 import com.flowvoice.app.domain.model.ToneMode
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -29,41 +32,63 @@ class SecureKeyStore @Inject constructor(
     @ApplicationContext context: Context
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val keyLock = Any()
 
     fun hasApiKey(): Boolean = !getApiKey().isNullOrBlank()
 
-    fun saveApiKey(rawKey: String) {
+    fun saveApiKey(rawKey: String): Result<Unit> = synchronized(keyLock) {
         val cleaned = rawKey.trim()
         if (cleaned.isEmpty()) {
             clearApiKey()
-            return
+            return@synchronized Result.success(Unit)
         }
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-        val encrypted = cipher.doFinal(cleaned.toByteArray(Charsets.UTF_8))
-        prefs.edit()
-            .putString(KEY_API_KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .putString(KEY_API_KEY_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
-            .apply()
+        runCatching {
+            val cipher = encryptWithRetry(cleaned)
+            val encrypted = cipher.doFinal(cleaned.toByteArray(Charsets.UTF_8))
+            val saved = prefs.edit()
+                .putString(KEY_API_KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                .putString(KEY_API_KEY_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .commit()
+            check(saved) { "Could not persist encrypted API key." }
+        }.recoverCatching {
+            throw IllegalStateException("Could not encrypt API key on this device. Please try again.")
+        }
     }
 
-    fun getApiKey(): String? {
+    private fun encryptWithRetry(cleaned: String): Cipher {
+        return try {
+            Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+            }
+        } catch (e: Exception) {
+            if (!isPermanentKeyFailure(e)) throw e
+            deleteKeyAlias()
+            Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+            }
+        }
+    }
+
+    fun getApiKey(): String? = synchronized(keyLock) {
         val ivEncoded = prefs.getString(KEY_API_KEY_IV, null)
         val dataEncoded = prefs.getString(KEY_API_KEY_DATA, null)
-        if (ivEncoded != null && dataEncoded != null) {
-            val decrypted = runCatching {
-                val cipher = Cipher.getInstance(TRANSFORMATION)
-                val iv = Base64.decode(ivEncoded, Base64.NO_WRAP)
-                val encrypted = Base64.decode(dataEncoded, Base64.NO_WRAP)
-                cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-                String(cipher.doFinal(encrypted), Charsets.UTF_8)
-            }.getOrElse {
+        if (ivEncoded == null || dataEncoded == null) return@synchronized null
+
+        return@synchronized try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            val iv = Base64.decode(ivEncoded, Base64.NO_WRAP)
+            val encrypted = Base64.decode(dataEncoded, Base64.NO_WRAP)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(encrypted), Charsets.UTF_8).takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            // Only clear stored key on permanent Keystore invalidation or corrupted ciphertext —
+            // never wipe the user's key on a transient post-boot ProviderException.
+            if (isPermanentKeyFailure(e) || e is IllegalArgumentException) {
+                deleteKeyAlias()
                 clearApiKey()
-                null
             }
-            if (!decrypted.isNullOrBlank()) return decrypted
+            null
         }
-        return BuildConfig.DEFAULT_GROQ_API_KEY.takeIf { it.isNotBlank() }
     }
 
     fun clearApiKey() {
@@ -102,6 +127,21 @@ class SecureKeyStore @Inject constructor(
             .putBoolean(KEY_SMART_PER_APP, settings.smartPerAppTone)
             .putBoolean(KEY_COMMAND_MODE, settings.commandModeEnabled)
             .apply()
+    }
+
+    private fun isPermanentKeyFailure(error: Throwable): Boolean =
+        error is KeyPermanentlyInvalidatedException ||
+            error is InvalidKeyException ||
+            error is UnrecoverableKeyException ||
+            error is AEADBadTagException
+
+    private fun deleteKeyAlias() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
     }
 
     private fun getOrCreateSecretKey(): SecretKey {

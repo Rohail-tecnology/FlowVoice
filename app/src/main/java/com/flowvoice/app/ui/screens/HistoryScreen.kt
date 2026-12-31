@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -48,18 +49,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flowvoice.app.domain.model.ToneMode
 import com.flowvoice.app.domain.model.Transcript
+import com.flowvoice.app.service.FlowVoiceAccessibilityService
 import com.flowvoice.app.ui.components.FlowVoiceLogoBadge
 import java.text.DateFormat
 import java.util.Date
+
+private const val MAX_EXPORT_SHARE_CHARS = 450_000
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,7 +75,6 @@ fun HistoryScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     var showClearDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -118,6 +119,7 @@ fun HistoryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .imePadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
@@ -140,7 +142,9 @@ fun HistoryScreen(
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, draft.ifBlank { item.text })
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share note"))
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share note"))
+                                }.onFailure { onShowMessage("No app available to share.") }
                             }
                         ) {
                             Icon(Icons.Outlined.Share, contentDescription = "Share note")
@@ -263,12 +267,18 @@ fun HistoryScreen(
                                 .format(Date(note.createdAtMillis))
                             "[${note.toneLabel} · $date]\n${note.text}"
                         }
+                        if (export.length > MAX_EXPORT_SHARE_CHARS) {
+                            onShowMessage("Journal too large to share at once. Share individual notes or clear old entries.")
+                            return@IconButton
+                        }
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_SUBJECT, "FlowVoice Journal Export")
                             putExtra(Intent.EXTRA_TEXT, export)
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "Export journal"))
+                        runCatching {
+                            context.startActivity(Intent.createChooser(sendIntent, "Export journal"))
+                        }.onFailure { onShowMessage("No app available to share.") }
                     }
                 ) {
                     Icon(
@@ -349,7 +359,7 @@ fun HistoryScreen(
                         onOpen = { editingItem = item },
                         onCopy = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            clipboard.setText(AnnotatedString(item.text))
+                            FlowVoiceAccessibilityService.copyToClipboard(context, item.text)
                             onShowMessage("Copied to clipboard.")
                         }
                     )

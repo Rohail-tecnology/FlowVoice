@@ -1,11 +1,9 @@
-# FlowVoice minimal R8/ProGuard keep rules
+# FlowVoice R8/ProGuard rules
+# Room, Hilt, and OkHttp consumer rules are merged automatically from their AARs.
 
-# Keep Room entities/DAOs generated implementations safe under R8
+# Keep line numbers for crash retracing against mapping.txt without leaking source filenames.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+
+# Explicit safety net for Room database subclass
 -keep class * extends androidx.room.RoomDatabase
--dontwarn androidx.room.paging.**
-
-# OkHttp optional platform integrations not bundled on Android
--dontwarn okhttp3.internal.platform.**
--dontwarn org.conscrypt.**
--dontwarn org.bouncycastle.**
--dontwarn org.openjsse.**

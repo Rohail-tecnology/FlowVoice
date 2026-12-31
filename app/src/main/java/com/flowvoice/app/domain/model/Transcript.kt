@@ -112,15 +112,32 @@ enum class BubbleMode(
  * app-specific formatting guidance to the AI polisher.
  */
 object AppToneResolver {
-    private val casualKeywords = listOf(
+    private val casualSegments = setOf(
         "whatsapp", "telegram", "instagram", "discord", "messenger",
         "snapchat", "signal", "viber", "twitter", "threads", "messaging", "mms", "sms"
     )
-    private val workEmailKeywords = listOf("gmail", "outlook", "mail", "proton", "yahoo")
-    private val workChatKeywords = listOf("slack", "teams", "asana", "linear", "jira")
-    private val docsKeywords = listOf("docs", "notion", "obsidian", "keep", "evernote", "office")
-    private val socialProKeywords = listOf("linkedin")
-    private val aiPromptKeywords = listOf("chatgpt", "openai", "claude", "anthropic", "gemini", "perplexity")
+    private val workEmailExact = setOf(
+        "com.google.android.gm",
+        "com.microsoft.office.outlook",
+        "ch.protonmail.android",
+        "com.yahoo.mobile.client.android.mail",
+        "com.readdle.spark"
+    )
+    private val workEmailSegments = setOf("outlook", "gmail", "protonmail", "ymail", "webmail", "email", "mailapp")
+    private val workChatSegments = setOf("slack", "teams", "asana", "linear", "jira")
+    private val docsSegments = setOf("docs", "notion", "obsidian", "evernote", "onenote")
+    private val docsExact = setOf("com.google.android.keep")
+    private val socialProSegments = setOf("linkedin")
+    private val aiPromptExact = setOf(
+        "com.openai.chatgpt",
+        "com.anthropic.claude",
+        "com.google.android.apps.bard",
+        "ai.perplexity.app.android"
+    )
+    private val aiPromptSegments = setOf("chatgpt", "claude", "perplexity")
+
+    private fun segmentsOf(packageName: String): Set<String> =
+        packageName.lowercase(Locale.US).split('.').filter { it.isNotEmpty() }.toSet()
 
     fun resolveTone(
         packageName: String?,
@@ -129,11 +146,12 @@ object AppToneResolver {
     ): ToneMode {
         if (!smartPerAppEnabled || packageName.isNullOrBlank()) return defaultTone
         val pkg = packageName.lowercase(Locale.US)
+        val segs = segmentsOf(pkg)
         return when {
-            casualKeywords.any { pkg.contains(it) } -> ToneMode.CASUAL
-            workEmailKeywords.any { pkg.contains(it) } ||
-                workChatKeywords.any { pkg.contains(it) } ||
-                socialProKeywords.any { pkg.contains(it) } -> ToneMode.PROFESSIONAL
+            segs.any { it in casualSegments } -> ToneMode.CASUAL
+            pkg in workEmailExact ||
+                segs.any { it in workEmailSegments || it in workChatSegments || it in socialProSegments } ->
+                ToneMode.PROFESSIONAL
             else -> defaultTone
         }
     }
@@ -142,23 +160,21 @@ object AppToneResolver {
     fun appWritingProfile(packageName: String?, smartPerAppEnabled: Boolean): String? {
         if (!smartPerAppEnabled || packageName.isNullOrBlank()) return null
         val pkg = packageName.lowercase(Locale.US)
+        val segs = segmentsOf(pkg)
         return when {
-            pkg.contains("whatsapp") || pkg.contains("telegram") ||
-                pkg.contains("signal") || pkg.contains("messenger") ||
-                pkg.contains("messaging") || pkg.contains("mms") || pkg.contains("sms") ->
+            segs.any { it in setOf("whatsapp", "telegram", "signal", "messenger", "messaging", "mms", "sms") } ->
                 "Messaging chat (WhatsApp/SMS): keep it natural, warm, and concise; avoid stiff email sign-offs or overly formal phrasing."
-            pkg.contains("instagram") || pkg.contains("snapchat") ||
-                pkg.contains("threads") || pkg.contains("twitter") ->
+            segs.any { it in setOf("instagram", "snapchat", "threads", "twitter") } ->
                 "Social/DM app: punchy, conversational, natural phrasing."
-            workEmailKeywords.any { pkg.contains(it) } ->
+            pkg in workEmailExact || segs.any { it in workEmailSegments } ->
                 "Email app: clear paragraphs, polished grammar, proper capitalization and punctuation; break greeting/body/sign-off onto separate lines when spoken."
-            workChatKeywords.any { pkg.contains(it) } ->
+            segs.any { it in workChatSegments } ->
                 "Team work chat (Slack/Teams): crisp, direct, scannable; format multi-item updates cleanly."
-            socialProKeywords.any { pkg.contains(it) } ->
+            segs.any { it in socialProSegments } ->
                 "LinkedIn: articulate, engaging, professional tone with clean paragraph breaks."
-            docsKeywords.any { pkg.contains(it) } ->
+            pkg in docsExact || segs.any { it in docsSegments } ->
                 "Notes/Docs app: clean structured prose; format spoken enumerations as clean bullet or numbered lists."
-            aiPromptKeywords.any { pkg.contains(it) } ->
+            pkg in aiPromptExact || segs.any { it in aiPromptSegments } ->
                 "AI assistant prompt box: preserve exact technical intent, structure multi-part requests clearly, and keep domain terms verbatim."
             else -> null
         }
@@ -167,23 +183,24 @@ object AppToneResolver {
     fun shortAppLabel(packageName: String?): String? {
         if (packageName.isNullOrBlank()) return null
         val pkg = packageName.lowercase(Locale.US)
+        val segs = segmentsOf(pkg)
         return when {
-            pkg.contains("whatsapp") -> "WhatsApp"
-            pkg.contains("gmail") -> "Gmail"
-            pkg.contains("telegram") -> "Telegram"
-            pkg.contains("instagram") -> "Instagram"
-            pkg.contains("slack") -> "Slack"
-            pkg.contains("outlook") -> "Outlook"
-            pkg.contains("linkedin") -> "LinkedIn"
-            pkg.contains("discord") -> "Discord"
-            pkg.contains("notion") -> "Notion"
-            pkg.contains("docs") -> "Docs"
-            pkg.contains("teams") -> "Teams"
-            pkg.contains("chatgpt") || pkg.contains("openai") -> "ChatGPT"
-            pkg.contains("claude") -> "Claude"
-            pkg.contains("gemini") -> "Gemini"
-            pkg.contains("perplexity") -> "Perplexity"
-            pkg.contains("messaging") || pkg.contains("mms") || pkg.contains("sms") -> "Messages"
+            "whatsapp" in segs -> "WhatsApp"
+            pkg == "com.google.android.gm" || "gmail" in segs -> "Gmail"
+            "telegram" in segs -> "Telegram"
+            "instagram" in segs -> "Instagram"
+            "slack" in segs -> "Slack"
+            "outlook" in segs -> "Outlook"
+            "linkedin" in segs -> "LinkedIn"
+            "discord" in segs -> "Discord"
+            "notion" in segs -> "Notion"
+            "docs" in segs -> "Docs"
+            "teams" in segs -> "Teams"
+            pkg == "com.openai.chatgpt" || "chatgpt" in segs -> "ChatGPT"
+            "claude" in segs -> "Claude"
+            pkg == "com.google.android.apps.bard" -> "Gemini"
+            "perplexity" in segs -> "Perplexity"
+            segs.any { it in setOf("messaging", "mms", "sms") } -> "Messages"
             else -> null
         }
     }
@@ -241,31 +258,44 @@ data class DictationSettings(
                 line.contains("->") -> "->"
                 else -> return@mapNotNull null
             }
-            val trigger = line.substringBefore(sep).trim()
-            val replacement = line.substringAfter(sep).trim()
+            val trigger = line.substringBefore(sep).trim().take(MAX_SNIPPET_TRIGGER_CHARS)
+            val replacement = line.substringAfter(sep).trim().take(MAX_SNIPPET_REPLACEMENT_CHARS)
             if (trigger.isNotEmpty() && replacement.isNotEmpty()) {
                 SnippetRule(trigger, replacement)
             } else {
                 null
             }
         }
+        .take(MAX_SNIPPET_RULES)
         .toList()
 
-    /** Applies deterministic case-insensitive word-boundary snippet/replacement rules. */
+    /**
+     * Single-pass case-insensitive Unicode-boundary snippet replacement.
+     * Supports punctuation/accented triggers (`@email`, `c++`, `café`) without cascading
+     * exponential expansion across chained rules.
+     */
     fun applySnippets(input: String): String {
         val rules = snippetRules()
         if (rules.isEmpty() || input.isBlank()) return input
-        var output = input
-        rules.forEach { rule ->
-            val regex = Regex("\\b${Pattern.quote(rule.trigger)}\\b", RegexOption.IGNORE_CASE)
-            output = regex.replace(output) { rule.replacement }
+        val lookup = rules.associateBy { it.trigger.lowercase(Locale.ROOT) }
+        val alternation = rules
+            .sortedByDescending { it.trigger.length }
+            .joinToString("|") { Pattern.quote(it.trigger) }
+        val regex = Regex("(?<![\\p{L}\\p{N}_])($alternation)(?![\\p{L}\\p{N}_])", RegexOption.IGNORE_CASE)
+        val maxOutputLength = maxOf(input.length * 2, MAX_SNIPPET_OUTPUT_CHARS)
+        val replaced = regex.replace(input) { match ->
+            lookup[match.value.lowercase(Locale.ROOT)]?.replacement ?: match.value
         }
-        return output
+        return if (replaced.length > maxOutputLength) replaced.take(maxOutputLength) else replaced
     }
 
     companion object {
         // Keep well under Whisper's 224-token prompt cap (~4 chars/token).
         private const val MAX_WHISPER_PROMPT_CHARS = 500
+        private const val MAX_SNIPPET_RULES = 100
+        private const val MAX_SNIPPET_TRIGGER_CHARS = 80
+        private const val MAX_SNIPPET_REPLACEMENT_CHARS = 500
+        private const val MAX_SNIPPET_OUTPUT_CHARS = 50_000
 
         val supportedLanguages: List<Pair<String, String>> = listOf(
             "" to "Auto",

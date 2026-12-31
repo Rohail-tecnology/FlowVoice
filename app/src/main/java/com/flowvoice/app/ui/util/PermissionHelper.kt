@@ -30,25 +30,37 @@ object PermissionHelper {
         Settings.canDrawOverlays(context)
 
     fun isAccessibilityEnabled(context: Context): Boolean {
-        val expected = ComponentName(context, FlowVoiceAccessibilityService::class.java).flattenToString()
+        val expected = ComponentName(context, FlowVoiceAccessibilityService::class.java)
         val enabled = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ) ?: return false
-        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+        return enabled.split(':').any { entry ->
+            ComponentName.unflattenFromString(entry.trim()) == expected
+        }
     }
 
     fun openOverlaySettings(context: Context) {
-        val intent = Intent(
+        val primary = Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        if (runCatching { context.startActivity(primary) }.isFailure) {
+            openAppDetailsSettings(context)
+        }
     }
 
     fun openAccessibilitySettings(context: Context) {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openAppDetailsSettings(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
     }
 }

@@ -168,8 +168,7 @@ fun FlowVoiceRoot(
                 SettingsScreen(
                     uiState = uiState,
                     onSaveApiKey = { key ->
-                        viewModel.saveApiKey(key)
-                        showMessage("API key encrypted and saved.")
+                        viewModel.saveApiKey(key, showMessage)
                     },
                     onClearApiKey = {
                         viewModel.clearApiKey()

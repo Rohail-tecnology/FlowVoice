@@ -115,7 +115,6 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val clipboard = LocalClipboardManager.current
     val isBubbleRunning by OverlayDictationService.isRunning.collectAsStateWithLifecycle()
 
     var hasMicPermission by remember { mutableStateOf(PermissionHelper.hasMicPermission(context)) }
@@ -173,7 +172,11 @@ fun HomeScreen(
                 !PermissionHelper.hasNotificationPermission(context) -> {
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            else -> OverlayDictationService.start(context)
+            else -> {
+                if (!OverlayDictationService.start(context)) {
+                    onShowMessage("Could not start floating pill. Check permissions.")
+                }
+            }
         }
     }
 
@@ -473,7 +476,9 @@ fun HomeScreen(
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, transcript.text)
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share note"))
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share note"))
+                                }.onFailure { onShowMessage("No app available to share.") }
                             }
                         ) {
                             Icon(
@@ -485,7 +490,10 @@ fun HomeScreen(
                         }
                         IconButton(
                             onClick = {
-                                clipboard.setText(AnnotatedString(transcript.text))
+                                com.flowvoice.app.service.FlowVoiceAccessibilityService.copyToClipboard(
+                                    context,
+                                    transcript.text
+                                )
                                 onShowMessage("Copied to clipboard.")
                             }
                         ) {

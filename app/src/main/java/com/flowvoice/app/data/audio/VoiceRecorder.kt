@@ -9,9 +9,11 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -26,109 +28,167 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
- * Clean 16 kHz mono 16-bit PCM WAV recorder tuned for faithful Whisper capture:
- * - Uses [MediaRecorder.AudioSource.VOICE_RECOGNITION] directly with NO OEM NoiseSuppressor
- *   (hardware NS on many ROMs mutes the opening 1–2s and soft consonants).
- * - Never trims audio frames — preserves every soft word and breath boundary intact.
- * - Uses a generous ring buffer with 32 ms reads and a non-blocking drain on stop so trailing
- *   words are never clipped.
- * - Applies gentle peak normalization (-6 dBFS target, max 4× gain) only for quiet recordings.
- * - Tracks raw RMS peak for silence validation separately from the perceptual UI waveform curve.
+ * Clean 16 kHz mono 16-bit PCM WAV recorder tuned for faithful Whisper capture and concurrency safety:
+ * - Session-owned lifecycle (`sessionId`) so a failed second `start()` or another surface's
+ *   `onDestroy()` can never kill or delete an active recording.
+ * - Uses [MediaRecorder.AudioSource.VOICE_RECOGNITION] directly (no OEM NoiseSuppressor).
+ * - Never trims audio frames — preserves soft words and trailing audio via non-blocking tail drain.
+ * - Streaming 2-pass peak normalization (-6 dBFS target, max 4× gain) using fixed 8 KB buffers on IO.
+ * - Releases [AudioRecord] strictly inside the recording thread's `finally` block so native HAL
+ *   `read()` and `release()` can never race.
  */
 @Singleton
 class VoiceRecorder @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val isRecording = AtomicBoolean(false)
+    private val lock = Any()
 
-    @Volatile private var audioRecord: AudioRecord? = null
-    @Volatile private var recordingThread: Thread? = null
-    @Volatile private var outputFile: File? = null
-    @Volatile private var rawPeakRms: Double = 0.0
-    private var focusRequest: AudioFocusRequest? = null
+    private var activeSession: ActiveSession? = null
+    private var nextSessionId = 1L
 
     private val _amplitude = MutableStateFlow(0f)
     val amplitude: StateFlow<Float> = _amplitude.asStateFlow()
 
+    private val _reachedLimit = MutableStateFlow(false)
+    val reachedLimit: StateFlow<Boolean> = _reachedLimit.asStateFlow()
+
+    private class ActiveSession(
+        val id: Long,
+        val recorder: AudioRecord,
+        val file: File,
+        val focusRequest: AudioFocusRequest?,
+        val keepRunning: AtomicBoolean = AtomicBoolean(true),
+        val canceled: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var rawPeakRms: Double = 0.0,
+        @Volatile var thread: Thread? = null
+    )
+
     @SuppressLint("MissingPermission")
-    fun start(): Result<Unit> = runCatching {
-        check(isRecording.compareAndSet(false, true)) { "Recording is already in progress." }
+    fun start(): Result<Long> = synchronized(lock) {
+        if (activeSession != null) {
+            return@synchronized Result.failure(IllegalStateException("Recording is already in progress."))
+        }
 
         val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
-        check(minBuffer > 0) { "Microphone is unavailable on this device." }
+        if (minBuffer <= 0) {
+            return@synchronized Result.failure(IllegalStateException("Microphone is unavailable on this device."))
+        }
 
         val bufferSize = max(minBuffer * 2, MIN_BUFFER_BYTES)
-        val file = File(context.cacheDir, "$TEMP_PREFIX${System.currentTimeMillis()}.wav")
+        val file = File(context.cacheDir, "$TEMP_PREFIX${System.currentTimeMillis()}_${nextSessionId}.wav")
+        var recorder: AudioRecord? = null
+        var focusRequest: AudioFocusRequest? = null
 
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            SAMPLE_RATE,
-            CHANNEL_CONFIG,
-            AUDIO_FORMAT,
-            bufferSize
-        )
+        return@synchronized runCatching {
+            val rec = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                SAMPLE_RATE,
+                CHANNEL_CONFIG,
+                AUDIO_FORMAT,
+                bufferSize
+            )
+            recorder = rec
+            check(rec.state == AudioRecord.STATE_INITIALIZED) {
+                "Could not initialize the microphone."
+            }
 
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
-            error("Could not initialize the microphone.")
+            focusRequest = requestTransientAudioFocus()
+            rec.startRecording()
+            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                "Microphone is currently in use by another app or call."
+            }
+
+            val sessionId = nextSessionId++
+            val session = ActiveSession(
+                id = sessionId,
+                recorder = rec,
+                file = file,
+                focusRequest = focusRequest
+            )
+            activeSession = session
+            _amplitude.value = 0f
+            _reachedLimit.value = false
+
+            val thread = Thread({ writeWavStream(session) }, "flowvoice-recorder-$sessionId").apply {
+                priority = Thread.MAX_PRIORITY - 1
+                start()
+            }
+            session.thread = thread
+            sessionId
+        }.onFailure {
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            abandonAudioFocus(focusRequest)
+            file.delete()
         }
-
-        requestTransientAudioFocus()
-        outputFile = file
-        audioRecord = recorder
-        rawPeakRms = 0.0
-        _amplitude.value = 0f
-
-        recorder.startRecording()
-        check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-            "Microphone is currently in use by another app or call."
-        }
-
-        recordingThread = Thread({ writeWavStream(recorder, file) }, "flowvoice-recorder").apply {
-            priority = Thread.MAX_PRIORITY - 1
-            start()
-        }
-    }.onFailure {
-        isRecording.set(false)
-        releaseRecorder()
-        outputFile?.delete()
-        outputFile = null
     }
 
-    fun stop(): Result<File> = runCatching {
-        check(isRecording.compareAndSet(true, false)) { "No active recording to stop." }
+    suspend fun stop(sessionId: Long? = null): Result<File> = withContext(Dispatchers.IO) {
+        val session = synchronized(lock) {
+            val current = activeSession ?: return@withContext Result.failure(
+                IllegalStateException("No active recording to stop.")
+            )
+            if (sessionId != null && current.id != sessionId) {
+                return@withContext Result.failure(IllegalStateException("Recording session is no longer active."))
+            }
+            activeSession = null
+            current.keepRunning.set(false)
+            current
+        }
 
-        val file = outputFile
-        outputFile = null
-        releaseRecorder()
-        val peakRms = rawPeakRms
+        // Stop capture first so any buffered audio drains before writer exits and releases recorder.
+        runCatching { session.recorder.stop() }
+        val joined = runCatching {
+            session.thread?.join(THREAD_JOIN_TIMEOUT_MS)
+            session.thread?.isAlive != true
+        }.getOrDefault(false)
+        abandonAudioFocus(session.focusRequest)
+        _amplitude.value = 0f
+        _reachedLimit.value = false
 
-        val validFile = file ?: error("Recording file missing.")
+        if (!joined || session.canceled.get()) {
+            session.file.delete()
+            return@withContext Result.failure(IllegalStateException("Microphone did not stop cleanly. Try again."))
+        }
+
+        val validFile = session.file
         val audioBytes = validFile.length() - WAV_HEADER_BYTES
         if (!validFile.exists() || audioBytes < MIN_AUDIO_BYTES) {
             validFile.delete()
-            error("Recording was too short. Speak for at least half a second.")
+            return@withContext Result.failure(
+                IllegalStateException("Recording was too short. Speak for at least half a second.")
+            )
         }
-        if (peakRms < SILENCE_RAW_RMS_THRESHOLD) {
+        if (session.rawPeakRms < SILENCE_RAW_RMS_THRESHOLD) {
             validFile.delete()
-            error("No voice detected — try speaking a little closer to the mic.")
+            return@withContext Result.failure(
+                IllegalStateException("No voice detected — try speaking a little closer to the mic.")
+            )
         }
 
-        // Gently normalize quiet recordings without ever trimming a single frame.
-        runCatching { normalizeWavForWhisper(validFile) }
-        validFile
+        // Gently normalize quiet recordings without ever trimming a frame or loading whole WAV into RAM.
+        runCatching { normalizeWavStreaming(validFile) }
+        Result.success(validFile)
     }
 
-    fun cancel() {
-        if (!isRecording.compareAndSet(true, false)) return
-        val file = outputFile
-        outputFile = null
-        releaseRecorder()
-        file?.delete()
+    fun cancel(sessionId: Long? = null) {
+        val session = synchronized(lock) {
+            val current = activeSession ?: return
+            if (sessionId != null && current.id != sessionId) return
+            activeSession = null
+            current.canceled.set(true)
+            current.keepRunning.set(false)
+            current
+        }
+        // Non-blocking teardown: stop() unblocks read(); recording thread deletes file & releases HAL safely.
+        runCatching { session.recorder.stop() }
+        abandonAudioFocus(session.focusRequest)
+        _amplitude.value = 0f
+        _reachedLimit.value = false
     }
 
-    /** Removes any orphaned temp WAV files older than 30 minutes (privacy & disk hygiene). */
+    /** Removes any orphaned temp WAV/normalization files older than 30 minutes (privacy & disk hygiene). */
     fun pruneStaleFiles() {
         val cutoff = System.currentTimeMillis() - STALE_FILE_AGE_MS
         context.cacheDir.listFiles { file ->
@@ -136,21 +196,7 @@ class VoiceRecorder @Inject constructor(
         }?.forEach { it.delete() }
     }
 
-    private fun releaseRecorder() {
-        val rec = audioRecord
-        val thread = recordingThread
-        audioRecord = null
-        recordingThread = null
-
-        // Stop capture first so any buffered audio can be drained by writeWavStream before exit.
-        runCatching { rec?.stop() }
-        thread?.join(THREAD_JOIN_TIMEOUT_MS)
-        runCatching { rec?.release() }
-        abandonAudioFocus()
-        _amplitude.value = 0f
-    }
-
-    private fun requestTransientAudioFocus() {
+    private fun requestTransientAudioFocus(): AudioFocusRequest? {
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -158,35 +204,36 @@ class VoiceRecorder @Inject constructor(
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(attrs)
             .build()
-        focusRequest = request
-        runCatching { audioManager.requestAudioFocus(request) }
+        return if (runCatching { audioManager.requestAudioFocus(request) }.isSuccess) request else null
     }
 
-    private fun abandonAudioFocus() {
-        focusRequest?.let { req ->
+    private fun abandonAudioFocus(request: AudioFocusRequest?) {
+        request?.let { req ->
             runCatching { audioManager.abandonAudioFocusRequest(req) }
         }
-        focusRequest = null
     }
 
-    private fun writeWavStream(recorder: AudioRecord, file: File) {
+    private fun writeWavStream(session: ActiveSession) {
+        val recorder = session.recorder
+        val file = session.file
         val pcmBuffer = ByteArray(READ_CHUNK_BYTES)
         var totalAudioBytes = 0L
         var smoothed = 0f
         var localRawPeak = 0.0
+        var writeFailed = false
 
         try {
             file.outputStream().use { out ->
                 out.write(ByteArray(WAV_HEADER_BYTES))
 
-                while (isRecording.get() && totalAudioBytes < MAX_AUDIO_BYTES) {
+                while (session.keepRunning.get() && totalAudioBytes < MAX_AUDIO_BYTES) {
                     val read = recorder.read(pcmBuffer, 0, pcmBuffer.size)
                     if (read > 0) {
                         out.write(pcmBuffer, 0, read)
                         totalAudioBytes += read
                         val rms = computeRms(pcmBuffer, read)
                         if (rms > localRawPeak) localRawPeak = rms
-                        rawPeakRms = localRawPeak
+                        session.rawPeakRms = localRawPeak
                         val amp = rmsToPerceptualAmplitude(rms)
                         smoothed = if (amp > smoothed) {
                             smoothed * 0.35f + amp * 0.65f
@@ -199,63 +246,132 @@ class VoiceRecorder @Inject constructor(
                     }
                 }
 
-                // Drain any tail audio still sitting in AudioRecord's ring buffer after stop().
-                var drainReads = 0
-                while (drainReads < MAX_DRAIN_READS && totalAudioBytes < MAX_AUDIO_BYTES) {
-                    val read = recorder.read(pcmBuffer, 0, pcmBuffer.size, AudioRecord.READ_NON_BLOCKING)
-                    if (read > 0) {
-                        out.write(pcmBuffer, 0, read)
-                        totalAudioBytes += read
-                        val rms = computeRms(pcmBuffer, read)
-                        if (rms > localRawPeak) localRawPeak = rms
-                        rawPeakRms = localRawPeak
-                        drainReads++
-                    } else {
-                        break
+                if (totalAudioBytes >= MAX_AUDIO_BYTES && session.keepRunning.get()) {
+                    _reachedLimit.value = true
+                }
+
+                if (!session.canceled.get()) {
+                    // Drain any tail audio still sitting in AudioRecord's ring buffer after stop().
+                    var drainReads = 0
+                    while (drainReads < MAX_DRAIN_READS && totalAudioBytes < MAX_AUDIO_BYTES) {
+                        val read = recorder.read(pcmBuffer, 0, pcmBuffer.size, AudioRecord.READ_NON_BLOCKING)
+                        if (read > 0) {
+                            out.write(pcmBuffer, 0, read)
+                            totalAudioBytes += read
+                            val rms = computeRms(pcmBuffer, read)
+                            if (rms > localRawPeak) localRawPeak = rms
+                            session.rawPeakRms = localRawPeak
+                            drainReads++
+                        } else {
+                            break
+                        }
                     }
                 }
             }
-            patchWavHeader(file, totalAudioBytes)
+            if (!session.canceled.get()) {
+                patchWavHeader(file, totalAudioBytes)
+            }
         } catch (_: Exception) {
-            file.delete()
+            writeFailed = true
         } finally {
-            _amplitude.value = 0f
+            runCatching { recorder.release() }
+            if (session.canceled.get() || writeFailed) {
+                file.delete()
+            }
+            synchronized(lock) {
+                if (activeSession?.id == session.id) {
+                    _amplitude.value = 0f
+                }
+            }
         }
     }
 
     /**
-     * Gentle peak normalizer toward -6 dBFS (max 4× gain, zero clipping, zero frame trimming).
-     * Leaves normally-loud recordings untouched on disk.
+     * Streaming two-pass peak normalizer toward -6 dBFS (max 4× gain, zero clipping, zero frame trim).
+     * Uses a fixed 8 KB buffer and temp file swap so even 5-minute WAVs never spike heap memory or
+     * corrupt the source recording on failure.
      */
-    private fun normalizeWavForWhisper(file: File) {
-        val raw = file.readBytes()
-        if (raw.size <= WAV_HEADER_BYTES + MIN_AUDIO_BYTES) return
-        val pcmLength = raw.size - WAV_HEADER_BYTES
-        val sampleCount = pcmLength / 2
-        if (sampleCount <= 0) return
+    private fun normalizeWavStreaming(file: File) {
+        val totalSize = file.length()
+        if (totalSize <= WAV_HEADER_BYTES + MIN_AUDIO_BYTES) return
+        val pcmBytes = totalSize - WAV_HEADER_BYTES
+        if (pcmBytes < 2L) return
 
-        val bb = ByteBuffer.wrap(raw, WAV_HEADER_BYTES, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
-        val samples = ShortArray(sampleCount)
-        bb.asShortBuffer().get(samples)
-
+        val buf = ByteArray(STREAM_BUFFER_BYTES)
         var maxAbsSample = 0
-        for (i in 0 until sampleCount) {
-            val a = abs(samples[i].toInt())
-            if (a > maxAbsSample) maxAbsSample = a
+
+        file.inputStream().use { input ->
+            if (skipFully(input, WAV_HEADER_BYTES.toLong()) < WAV_HEADER_BYTES) return
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                var i = 0
+                while (i + 1 < read) {
+                    val sample = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
+                    val a = abs(sample)
+                    if (a > maxAbsSample) maxAbsSample = a
+                    i += 2
+                }
+            }
         }
 
         if (maxAbsSample !in NORMALIZE_MIN_PEAK until TARGET_PEAK_INT) return
         val gain = min(MAX_NORMALIZE_GAIN, TARGET_PEAK_INT.toFloat() / maxAbsSample.toFloat())
         if (gain <= 1.02f) return
 
-        val outBytes = sampleCount * 2
-        val outBuf = ByteBuffer.allocate(WAV_HEADER_BYTES + outBytes).order(ByteOrder.LITTLE_ENDIAN)
-        outBuf.put(buildWavHeader(outBytes.toLong()))
-        for (i in 0 until sampleCount) {
-            val scaled = (samples[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-            outBuf.putShort(scaled)
+        val tempFile = File(file.parentFile, "${file.name}.norm")
+        try {
+            var writtenPcmBytes = 0L
+            file.inputStream().use { input ->
+                if (skipFully(input, WAV_HEADER_BYTES.toLong()) < WAV_HEADER_BYTES) return
+                tempFile.outputStream().use { out ->
+                    out.write(buildWavHeader(pcmBytes))
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        val evenLen = read and 1.inv()
+                        var i = 0
+                        while (i + 1 < evenLen) {
+                            val sample = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
+                            val scaled = (sample * gain).toInt()
+                                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                            buf[i] = (scaled and 0xFF).toByte()
+                            buf[i + 1] = ((scaled shr 8) and 0xFF).toByte()
+                            i += 2
+                        }
+                        if (evenLen > 0) {
+                            out.write(buf, 0, evenLen)
+                            writtenPcmBytes += evenLen
+                        }
+                    }
+                }
+            }
+            if (writtenPcmBytes > 0L) {
+                patchWavHeader(tempFile, writtenPcmBytes)
+                if (!tempFile.renameTo(file)) {
+                    tempFile.copyTo(file, overwrite = true)
+                    tempFile.delete()
+                }
+            } else {
+                tempFile.delete()
+            }
+        } catch (_: Exception) {
+            tempFile.delete()
         }
-        file.writeBytes(outBuf.array())
+    }
+
+    private fun skipFully(stream: java.io.InputStream, bytes: Long): Long {
+        var remaining = bytes
+        while (remaining > 0) {
+            val skipped = stream.skip(remaining)
+            if (skipped <= 0) {
+                if (stream.read() == -1) break
+                remaining--
+            } else {
+                remaining -= skipped
+            }
+        }
+        return bytes - remaining
     }
 
     private fun computeRms(buffer: ByteArray, length: Int): Double {
@@ -313,8 +429,8 @@ class VoiceRecorder @Inject constructor(
         const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
         const val WAV_HEADER_BYTES = 44
         const val MIN_BUFFER_BYTES = 16_384
-        // 32 ms read chunks (512 samples × 2 bytes) for crisp stop timing & responsive waveform.
         const val READ_CHUNK_BYTES = 1_024
+        const val STREAM_BUFFER_BYTES = 8_192
         const val MAX_DRAIN_READS = 32
         // ~0.35 seconds minimum speech so short commands like "Meet at 3:30" never get rejected.
         const val MIN_AUDIO_BYTES = 16_000L * 2 * 35 / 100

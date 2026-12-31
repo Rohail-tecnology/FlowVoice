@@ -15,10 +15,15 @@ build/
 # Local machine config & debug API keys (NEVER commit)
 local.properties
 
-# Keystores & signing secrets (NEVER commit)
+# Keystores, signing secrets, sidecars & R8 mapping archives (NEVER commit)
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pass
+*.idsig
 keystore.properties
+mapping.txt
 
 # IDE files
 .idea/

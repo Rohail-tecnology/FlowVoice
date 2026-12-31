@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">FlowVoice</string>
     <string name="accessibility_service_label">FlowVoice Smart Pill</string>
-    <string name="accessibility_service_description">Inserts your voice transcripts into the text box you select and keeps the floating pill cleanly above your keyboard. FlowVoice never reads passwords or tracks keystrokes.</string>
+    <string name="accessibility_service_description">Inserts your voice transcripts into the text box you select, optionally reads nearby context before the cursor for seamless continuation, and keeps the floating pill above your keyboard. FlowVoice blocks password, PIN, OTP, and password-manager fields and never logs keystrokes.</string>
 </resources>

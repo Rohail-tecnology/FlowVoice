@@ -110,6 +110,7 @@ class OverlayDictationService : Service() {
     private var isOverDismiss = false
 
     private var timerJob: Job? = null
+    private var limitJob: Job? = null
     private var ampJob: Job? = null
     private var resetJob: Job? = null
     private var hideDebounceJob: Job? = null
@@ -118,6 +119,11 @@ class OverlayDictationService : Service() {
     private var keyboardAnimator: ValueAnimator? = null
 
     private var pillState = PillState.IDLE
+    private var startedForeground = false
+    private var activeSessionId: Long? = null
+    private var pendingTargetSnapshot: TargetFieldSnapshot? = null
+    private var pendingBeforeCursor: String? = null
+    private var pendingActivePackage: String? = null
     private var isCommandRecording = false
     private var commandExistingText: String? = null
     private var isShowingFeedback = false
@@ -135,11 +141,26 @@ class OverlayDictationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        if (!PermissionHelper.hasMicPermission(this) || !PermissionHelper.hasOverlayPermission(this)) {
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        ensureNotificationChannel()
+
+        val hasPerms = PermissionHelper.hasMicPermission(this) && PermissionHelper.hasOverlayPermission(this)
+        if (!hasPerms) {
+            // Satisfy startForeground contract when launched via startForegroundService() without mic permission.
+            startFallbackForegroundIfPossible()
             stopSelf()
             return
         }
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+        if (!startAsForeground()) {
+            startFallbackForegroundIfPossible()
+            stopSelf()
+            return
+        }
+        startedForeground = true
+
+        scope.launch(Dispatchers.IO) { voiceRecorder.pruneStaleFiles() }
+
         dockedLeft = prefs.getBoolean(KEY_DOCKED_LEFT, false)
         yFraction = prefs.getFloat(KEY_Y_FRACTION, DEFAULT_Y_FRACTION).coerceIn(0f, 1f)
 
@@ -149,18 +170,20 @@ class OverlayDictationService : Service() {
         focusAllowed = !smartMode || !connected || focused
         lastKeyboardTop = FlowVoiceAccessibilityService.keyboardTopPx.value
 
-        ensureNotificationChannel()
-        if (!startAsForeground()) {
+        if (!buildFloatingPill(startVisible = focusAllowed)) {
             stopSelf()
             return
         }
-        buildFloatingPill(startVisible = focusAllowed)
         observeEnvironment()
         _isRunning.value = true
         syncQuickSettingsTile()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!startedForeground) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 stopSelf()
@@ -168,15 +191,17 @@ class OverlayDictationService : Service() {
             }
             ACTION_REFRESH_MODE -> applyVisibility()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         cancelAnimators()
+        // Old orientation's keyboard pixel Y is invalid until AccessibilityService reports fresh bounds.
+        lastKeyboardTop = null
         val view = pillShell ?: return
         val params = pillParams ?: return
-        applyDockedParams(params, viewHeightEstimate(view), lastKeyboardTop)
+        applyDockedParams(params, viewHeightEstimate(view), null)
         safeUpdateLayout(view, params)
         dismissView?.let { target ->
             dismissParams?.let { dp ->
@@ -188,6 +213,7 @@ class OverlayDictationService : Service() {
 
     override fun onDestroy() {
         timerJob?.cancel()
+        limitJob?.cancel()
         ampJob?.cancel()
         resetJob?.cancel()
         hideDebounceJob?.cancel()
@@ -198,7 +224,8 @@ class OverlayDictationService : Service() {
         liveDot?.setRunning(false)
         waveformView?.setMode(DynamicWaveView.Mode.OFF)
         pillBody?.setAnimated(false)
-        voiceRecorder.cancel()
+        activeSessionId?.let { voiceRecorder.cancel(it) }
+        activeSessionId = null
         scope.cancel()
 
         pillShell?.let {
@@ -351,6 +378,12 @@ class OverlayDictationService : Service() {
         }
     }.isSuccess
 
+    private fun startFallbackForegroundIfPossible() {
+        runCatching {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }
+    }
+
     private fun ensureNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -388,7 +421,7 @@ class OverlayDictationService : Service() {
             .build()
     }
 
-    private fun buildFloatingPill(startVisible: Boolean) {
+    private fun buildFloatingPill(startVisible: Boolean): Boolean {
         val shadowPad = dp(SHADOW_PAD_DP)
         val orbSize = dp(ORB_SIZE_DP)
 
@@ -492,9 +525,13 @@ class OverlayDictationService : Service() {
         shell.addView(body)
 
         attachDragTapAndLongPress(shell, body, windowParams)
-        windowManager.addView(shell, windowParams)
+        val added = runCatching { windowManager.addView(shell, windowParams) }.isSuccess
+        if (!added) {
+            return false
+        }
         pillShell = shell
         pillBody = body
+        return true
     }
 
     private fun attachDragTapAndLongPress(
@@ -810,17 +847,32 @@ class OverlayDictationService : Service() {
     }
 
     private fun startDictation(commandMode: Boolean) {
-        if (!secureKeyStore.hasApiKey()) {
-            showFeedbackPill("Add API key", isSuccess = false)
-            return
+        scope.launch(Dispatchers.IO) {
+            val hasKey = secureKeyStore.hasApiKey()
+            scope.launch {
+                if (!hasKey) {
+                    showFeedbackPill("Add API key", isSuccess = false)
+                    return@launch
+                }
+                beginRecordingSession(commandMode)
+            }
         }
+    }
+
+    private fun beginRecordingSession(commandMode: Boolean) {
+        if (pillState != PillState.IDLE) return
+        val targetSnapshot = FlowVoiceAccessibilityService.captureTargetSnapshot()
         val existing = if (commandMode) FlowVoiceAccessibilityService.readFocusedText() else null
+        val beforeCursor = if (!commandMode) FlowVoiceAccessibilityService.readCursorContext() else null
+
         isCommandRecording = commandMode && !existing.isNullOrBlank()
         commandExistingText = existing
+        pendingTargetSnapshot = targetSnapshot
+        pendingBeforeCursor = beforeCursor
+        pendingActivePackage = FlowVoiceAccessibilityService.activePackageName.value
 
-        val activePkg = FlowVoiceAccessibilityService.activePackageName.value
         val settings = secureKeyStore.loadSettings()
-        val tone = AppToneResolver.resolveTone(activePkg, settings.toneMode, settings.smartPerAppTone)
+        val tone = AppToneResolver.resolveTone(pendingActivePackage, settings.toneMode, settings.smartPerAppTone)
         val tag = if (isCommandRecording) "Cmd" else tone.label
         val accent = if (isCommandRecording) COLOR_AMBER else COLOR_RED
         val mode = if (isCommandRecording) CapsuleMode.COMMAND else CapsuleMode.RECORDING
@@ -838,38 +890,42 @@ class OverlayDictationService : Service() {
         playTransitionPop()
 
         voiceRecorder.start()
-            .onSuccess {
+            .onSuccess { sessionId ->
+                activeSessionId = sessionId
                 startTimerAndAmplitude(tag)
             }
-            .onFailure {
+            .onFailure { error ->
                 pillState = PillState.IDLE
                 isCommandRecording = false
                 commandExistingText = null
-                showFeedbackPill("Mic busy", isSuccess = false)
+                pendingTargetSnapshot = null
+                pendingBeforeCursor = null
+                pendingActivePackage = null
+                showFeedbackPill(shortErrorLabel(error.message, fallback = "Mic busy"), isSuccess = false)
             }
     }
 
     private fun stopAndInsert() {
         timerJob?.cancel()
+        limitJob?.cancel()
         ampJob?.cancel()
         liveDot?.setRunning(false)
         pillBody?.setAmplitude(0f)
 
-        val audioFile = voiceRecorder.stop()
-            .getOrElse {
-                pillState = PillState.IDLE
-                isCommandRecording = false
-                commandExistingText = null
-                showFeedbackPill("Too short", isSuccess = false)
-                return
-            }
-
-        pillState = PillState.TRANSCRIBING
+        val sessionId = activeSessionId
+        activeSessionId = null
         val runningCommand = isCommandRecording
         val targetText = commandExistingText
+        val expectedTarget = pendingTargetSnapshot
+        val beforeCursor = pendingBeforeCursor
+        val activePkg = pendingActivePackage
         isCommandRecording = false
         commandExistingText = null
+        pendingTargetSnapshot = null
+        pendingBeforeCursor = null
+        pendingActivePackage = null
 
+        pillState = PillState.TRANSCRIBING
         val statusLabel = if (runningCommand) "Editing" else "Polishing"
         showActivePill(
             label = statusLabel,
@@ -882,56 +938,96 @@ class OverlayDictationService : Service() {
         playTransitionPop()
 
         val settings = secureKeyStore.loadSettings()
-        val activePkg = FlowVoiceAccessibilityService.activePackageName.value
         scope.launch {
+            val audioFile = voiceRecorder.stop(sessionId)
+                .getOrElse { error ->
+                    pillState = PillState.IDLE
+                    showFeedbackPill(shortErrorLabel(error.message, fallback = "Too short"), isSuccess = false)
+                    return@launch
+                }
+
             if (runningCommand && !targetText.isNullOrBlank()) {
                 repository.executeVoiceCommand(audioFile, targetText, settings)
                     .onSuccess { edited ->
-                        val replaced = FlowVoiceAccessibilityService.insertOrCopy(
+                        val result = FlowVoiceAccessibilityService.insertOrCopy(
                             this@OverlayDictationService,
                             edited,
-                            replaceAll = true
+                            replaceAll = true,
+                            expectedTarget = expectedTarget
                         )
                         pillState = PillState.IDLE
-                        showFeedbackPill(if (replaced) "Updated" else "Copied", isSuccess = true)
+                        val msg = when (result) {
+                            FlowVoiceAccessibilityService.WriteResult.INSERTED -> "Updated"
+                            FlowVoiceAccessibilityService.WriteResult.TARGET_CHANGED -> "Copied"
+                            FlowVoiceAccessibilityService.WriteResult.FAILED -> "Copied"
+                        }
+                        showFeedbackPill(msg, isSuccess = true)
                     }
-                    .onFailure {
+                    .onFailure { error ->
                         pillState = PillState.IDLE
-                        showFeedbackPill("Try again", isSuccess = false)
+                        showFeedbackPill(shortErrorLabel(error.message, fallback = "Try again"), isSuccess = false)
                     }
             } else {
-                val beforeCursor = FlowVoiceAccessibilityService.readCursorContext()
                 repository.transcribeAndSave(
                     audioFile = audioFile,
                     settings = settings,
                     activePackage = activePkg,
-                    textBeforeCursor = beforeCursor
+                    textBeforeCursor = beforeCursor,
+                    retainOnFailure = false
                 )
                     .onSuccess { transcript ->
-                        val inserted = FlowVoiceAccessibilityService.insertOrCopy(
+                        val result = FlowVoiceAccessibilityService.insertOrCopy(
                             this@OverlayDictationService,
                             transcript.text,
-                            replaceAll = false
+                            replaceAll = false,
+                            expectedTarget = expectedTarget
                         )
                         pillState = PillState.IDLE
-                        showFeedbackPill(if (inserted) "Inserted" else "Copied", isSuccess = true)
+                        val msg = when (result) {
+                            FlowVoiceAccessibilityService.WriteResult.INSERTED -> "Inserted"
+                            FlowVoiceAccessibilityService.WriteResult.TARGET_CHANGED -> "Copied"
+                            FlowVoiceAccessibilityService.WriteResult.FAILED -> "Copied"
+                        }
+                        showFeedbackPill(msg, isSuccess = true)
                     }
-                    .onFailure {
+                    .onFailure { error ->
                         pillState = PillState.IDLE
-                        showFeedbackPill("Try again", isSuccess = false)
+                        showFeedbackPill(shortErrorLabel(error.message, fallback = "Try again"), isSuccess = false)
                     }
             }
         }
     }
 
+    private fun shortErrorLabel(message: String?, fallback: String): String {
+        val m = message?.lowercase(Locale.US).orEmpty()
+        return when {
+            m.contains("no voice") || m.contains("no speech") || m.contains("no command") -> "No voice"
+            m.contains("too short") -> "Too short"
+            m.contains("api key") || m.contains("unauthorized") -> "Bad key"
+            m.contains("rate limit") -> "Rate limit"
+            m.contains("too large") || m.contains("too long") -> "Too large"
+            m.contains("in use") || m.contains("busy") -> "Mic busy"
+            m.contains("unavailable") || m.contains("initialize") -> "Mic error"
+            else -> fallback
+        }
+    }
+
     private fun startTimerAndAmplitude(tag: String) {
         timerJob?.cancel()
+        limitJob?.cancel()
         timerJob = scope.launch {
             var seconds = 0
             while (isActive && pillState == PillState.RECORDING) {
                 delay(1_000L)
                 seconds++
                 statusText?.text = formatLiveLabel(seconds, tag)
+            }
+        }
+        limitJob = scope.launch {
+            voiceRecorder.reachedLimit.collect { hitLimit ->
+                if (hitLimit && pillState == PillState.RECORDING && activeSessionId != null) {
+                    stopAndInsert()
+                }
             }
         }
         ampJob?.cancel()
@@ -1608,20 +1704,29 @@ class OverlayDictationService : Service() {
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-        fun start(context: Context) {
-            context.startForegroundService(Intent(context, OverlayDictationService::class.java))
+        fun start(context: Context): Boolean {
+            if (!PermissionHelper.hasMicPermission(context) || !PermissionHelper.hasOverlayPermission(context)) {
+                return false
+            }
+            return runCatching {
+                context.startForegroundService(Intent(context, OverlayDictationService::class.java))
+            }.isSuccess
         }
 
         fun refreshMode(context: Context) {
             if (_isRunning.value) {
-                context.startService(
-                    Intent(context, OverlayDictationService::class.java).setAction(ACTION_REFRESH_MODE)
-                )
+                runCatching {
+                    context.startService(
+                        Intent(context, OverlayDictationService::class.java).setAction(ACTION_REFRESH_MODE)
+                    )
+                }
             }
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, OverlayDictationService::class.java))
+            runCatching {
+                context.stopService(Intent(context, OverlayDictationService::class.java))
+            }
         }
     }
 }
