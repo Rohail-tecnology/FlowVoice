@@ -1,29 +1,38 @@
 package com.flowvoice.app.ui.screens
 
 import android.content.Intent
+import android.media.MediaPlayer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +51,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,19 +65,23 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.flowvoice.app.domain.model.DictionaryLearner
 import com.flowvoice.app.domain.model.ToneMode
 import com.flowvoice.app.domain.model.Transcript
 import com.flowvoice.app.service.FlowVoiceAccessibilityService
 import com.flowvoice.app.ui.components.FlowVoiceLogoBadge
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
 private const val MAX_EXPORT_SHARE_CHARS = 450_000
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HistoryScreen(
     transcripts: List<Transcript>,
+    dictionaryTerms: List<String>,
+    onAddDictionaryTerm: (String) -> Unit,
     onDelete: (Long) -> Unit,
     onClearAll: () -> Unit,
     onEditSave: (Long, String, String) -> Unit,
@@ -114,7 +129,25 @@ fun HistoryScreen(
     editingItem?.let { item ->
         var draft by remember(item.id) { mutableStateOf(item.text) }
         var showingRaw by remember(item.id) { mutableStateOf(false) }
+        var isPlayingClip by remember(item.id) { mutableStateOf(false) }
+        var player by remember(item.id) { mutableStateOf<MediaPlayer?>(null) }
         val diagnostics = remember(item) { item.formatDiagnostics() }
+        val audioFile = remember(item.audioPath) {
+            item.audioPath?.let(::File)?.takeIf { it.exists() && it.length() > 44L }
+        }
+        val learnedSuggestions = remember(draft, item.text, item.rawText, dictionaryTerms) {
+            val base = if (showingRaw) item.rawText.orEmpty() else item.text
+            DictionaryLearner.suggestTerms(base, draft, dictionaryTerms)
+        }
+
+        DisposableEffect(item.id) {
+            onDispose {
+                runCatching { player?.stop() }
+                runCatching { player?.release() }
+                player = null
+            }
+        }
+
         ModalBottomSheet(
             onDismissRequest = { editingItem = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -168,35 +201,77 @@ fun HistoryScreen(
                     }
                 }
 
-                if (item.hasDifferentRaw) {
+                if (item.hasDifferentRaw || audioFile != null) {
                     val originalRaw = item.rawText.orEmpty()
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(
-                            selected = !showingRaw,
-                            onClick = {
-                                showingRaw = false
-                                draft = item.text
-                            },
-                            label = { Text("Polished") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        if (item.hasDifferentRaw) {
+                            FilterChip(
+                                selected = !showingRaw,
+                                onClick = {
+                                    showingRaw = false
+                                    draft = item.text
+                                },
+                                label = { Text("Polished") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                )
                             )
-                        )
-                        FilterChip(
-                            selected = showingRaw,
-                            onClick = {
-                                showingRaw = true
-                                draft = originalRaw
-                            },
-                            label = { Text("Raw (Undo AI)") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                            FilterChip(
+                                selected = showingRaw,
+                                onClick = {
+                                    showingRaw = true
+                                    draft = originalRaw
+                                },
+                                label = { Text("Raw (Undo AI)") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                )
                             )
-                        )
+                        }
+                        if (audioFile != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (isPlayingClip) {
+                                        runCatching { player?.stop() }
+                                        runCatching { player?.release() }
+                                        player = null
+                                        isPlayingClip = false
+                                    } else {
+                                        runCatching {
+                                            val mp = MediaPlayer().apply {
+                                                setDataSource(audioFile.absolutePath)
+                                                setOnCompletionListener {
+                                                    runCatching { release() }
+                                                    player = null
+                                                    isPlayingClip = false
+                                                }
+                                                prepare()
+                                                start()
+                                            }
+                                            player = mp
+                                            isPlayingClip = true
+                                        }.onFailure {
+                                            isPlayingClip = false
+                                            onShowMessage("Could not play local audio clip.")
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlayingClip) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (isPlayingClip) "Stop" else "Play clip")
+                            }
+                        }
                     }
                 }
 
@@ -208,6 +283,37 @@ fun HistoryScreen(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (learnedSuggestions.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "REMEMBER SPELLING",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            learnedSuggestions.forEach { term ->
+                                AssistChip(
+                                    onClick = {
+                                        onAddDictionaryTerm(term)
+                                        onShowMessage("Added \"$term\" to dictionary.")
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text(term) }
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (diagnostics != null) {
                     Text(

@@ -277,6 +277,29 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun readCommandTargetNode(maxChars: Int): CommandTarget? {
+        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return null
+        return try {
+            val refreshed = runCatching { node.refresh() }.getOrDefault(false)
+            if (!refreshed || !isEditableNonSensitive(node)) return null
+            val real = extractRealText(node)
+            if (real.isBlank() || real.length > maxChars) return null
+            val rawStart = node.textSelectionStart
+            val rawEnd = node.textSelectionEnd
+            if (rawStart >= 0 && rawEnd >= 0 && rawStart != rawEnd) {
+                val lo = minOf(rawStart, rawEnd).coerceIn(0, real.length)
+                val hi = maxOf(rawStart, rawEnd).coerceIn(lo, real.length)
+                val selected = real.substring(lo, hi)
+                if (selected.isNotBlank()) {
+                    return CommandTarget(text = selected, selStart = lo, selEnd = hi)
+                }
+            }
+            CommandTarget(text = real, selStart = null, selEnd = null)
+        } finally {
+            node.recycleCompat()
+        }
+    }
+
     private fun readBeforeCursor(maxChars: Int): String? {
         val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return null
         return try {
@@ -322,17 +345,54 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         return idx
     }
 
+    private fun restoreText(
+        previousText: String,
+        expectedTarget: TargetFieldSnapshot?
+    ): Boolean {
+        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            ?: return false
+        try {
+            val refreshed = runCatching { node.refresh() }.getOrDefault(false)
+            if (!refreshed || !isEditableNonSensitive(node)) return false
+            if (expectedTarget != null) {
+                val currentPkg = node.packageName?.toString()
+                if (node.windowId != expectedTarget.windowId ||
+                    (expectedTarget.packageName != null && currentPkg != expectedTarget.packageName)
+                ) {
+                    return false
+                }
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, previousText)
+            }
+            val ok = runCatching {
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }.getOrDefault(false)
+            if (ok) {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, previousText.length)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, previousText.length)
+                }
+                runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
+            }
+            return ok
+        } finally {
+            node.recycleCompat()
+        }
+    }
+
     private fun writeText(
         text: String,
         replaceAll: Boolean,
-        expectedTarget: TargetFieldSnapshot?
-    ): WriteResult {
-        if (text.isEmpty()) return WriteResult.FAILED
+        expectedTarget: TargetFieldSnapshot?,
+        replaceRange: IntRange? = null
+    ): WriteOutcome {
+        if (text.isEmpty()) return WriteOutcome(WriteResult.FAILED, null)
         val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
-            ?: return WriteResult.FAILED
+            ?: return WriteOutcome(WriteResult.FAILED, null)
         try {
             val refreshed = runCatching { node.refresh() }.getOrDefault(false)
-            if (!refreshed || !isEditableNonSensitive(node)) return WriteResult.FAILED
+            if (!refreshed || !isEditableNonSensitive(node)) return WriteOutcome(WriteResult.FAILED, null)
 
             // Prevent cross-app TOCTOU paste or destructive Command Mode overwrite if focus moved.
             if (expectedTarget != null) {
@@ -340,14 +400,19 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                 if (node.windowId != expectedTarget.windowId ||
                     (expectedTarget.packageName != null && currentPkg != expectedTarget.packageName)
                 ) {
-                    return WriteResult.TARGET_CHANGED
+                    return WriteOutcome(WriteResult.TARGET_CHANGED, null)
                 }
             }
 
             val existing = extractRealText(node)
             val updated: String
             val cursorPos: Int
-            if (replaceAll) {
+            if (replaceRange != null && replaceRange.first >= 0 && replaceRange.last < existing.length) {
+                val before = existing.substring(0, replaceRange.first)
+                val after = existing.substring(replaceRange.last + 1)
+                updated = before + text + after
+                cursorPos = before.length + text.length
+            } else if (replaceAll) {
                 updated = text
                 cursorPos = text.length
             } else if (existing.isEmpty()) {
@@ -387,7 +452,7 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursorPos)
                 }
                 runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
-                return WriteResult.INSERTED
+                return WriteOutcome(WriteResult.INSERTED, previousText = existing)
             }
 
             // Fallback for WebViews / custom editors that reject ACTION_SET_TEXT.
@@ -400,14 +465,14 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                     node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectAllArgs)
                 }.getOrDefault(false)
                 // Refuse to duplicate an entire document if we couldn't select all first.
-                if (!selectedAll) return WriteResult.FAILED
+                if (!selectedAll) return WriteOutcome(WriteResult.FAILED, null)
             }
 
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val previousClip = runCatching { clipboard.primaryClip }.getOrNull()
             val transcriptClip = buildSensitiveClip(text)
             val setClipOk = runCatching { clipboard.setPrimaryClip(transcriptClip) }.isSuccess
-            if (!setClipOk) return WriteResult.FAILED
+            if (!setClipOk) return WriteOutcome(WriteResult.FAILED, null)
 
             val pasted = runCatching { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) }.getOrDefault(false)
             if (pasted && previousClip != null) {
@@ -420,7 +485,10 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                 val delayMs = if (pasted) CLIPBOARD_RESTORE_DELAY_MS else 0L
                 mainHandler.postDelayed({ clearClipboard(clipboard) }, delayMs)
             }
-            return if (pasted) WriteResult.INSERTED else WriteResult.FAILED
+            return WriteOutcome(
+                result = if (pasted) WriteResult.INSERTED else WriteResult.FAILED,
+                previousText = if (pasted) existing else null
+            )
         } finally {
             node.recycleCompat()
         }
@@ -444,6 +512,17 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
     }
 
     enum class WriteResult { INSERTED, TARGET_CHANGED, FAILED }
+
+    data class WriteOutcome(
+        val result: WriteResult,
+        val previousText: String?
+    )
+
+    data class CommandTarget(
+        val text: String,
+        val selStart: Int?,
+        val selEnd: Int?
+    )
 
     companion object {
         private const val CLIPBOARD_RESTORE_DELAY_MS = 800L
@@ -493,24 +572,38 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         fun readFocusedText(maxChars: Int = MAX_COMMAND_READ_CHARS): String? =
             instance?.readEditableText(maxChars)
 
+        fun readCommandTarget(maxChars: Int = MAX_COMMAND_READ_CHARS): CommandTarget? =
+            instance?.readCommandTargetNode(maxChars)
+
         fun readCursorContext(maxChars: Int = MAX_CLAUSE_CONTEXT_CHARS): String? =
             instance?.readBeforeCursor(maxChars)
+
+        fun restoreFieldText(previousText: String, expectedTarget: TargetFieldSnapshot?): Boolean =
+            instance?.restoreText(previousText, expectedTarget) ?: false
 
         fun insertOrCopy(
             context: Context,
             text: String,
             replaceAll: Boolean = false,
             expectedTarget: TargetFieldSnapshot? = null
-        ): WriteResult {
+        ): WriteResult = insertOrCopyWithUndo(context, text, replaceAll, expectedTarget).result
+
+        fun insertOrCopyWithUndo(
+            context: Context,
+            text: String,
+            replaceAll: Boolean = false,
+            expectedTarget: TargetFieldSnapshot? = null,
+            replaceRange: IntRange? = null
+        ): WriteOutcome {
             val service = instance
             if (service != null) {
-                val result = service.writeText(text, replaceAll, expectedTarget)
-                if (result == WriteResult.INSERTED) return WriteResult.INSERTED
+                val outcome = service.writeText(text, replaceAll, expectedTarget, replaceRange)
+                if (outcome.result == WriteResult.INSERTED) return outcome
                 copyToClipboard(context, text)
-                return result
+                return outcome
             }
             copyToClipboard(context, text)
-            return WriteResult.FAILED
+            return WriteOutcome(WriteResult.FAILED, null)
         }
 
         fun copyToClipboard(context: Context, text: String) {

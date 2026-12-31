@@ -22,7 +22,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
@@ -30,46 +33,128 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Precision 5-bar acoustic brand emblem matching the adaptive launcher icon:
- * pure obsidian squircle with crisp alabaster bars and signature studio-red peak.
+ * Signature FlowVoice "Acoustic Aperture" emblem matching the adaptive launcher icon:
+ * anodized graphite dial chamber, hairline top specular bevel, satin titanium/porcelain bars,
+ * vermilion center needle, and apex live REC dot.
  */
 @Composable
 fun FlowVoiceLogoBadge(
     modifier: Modifier = Modifier,
     size: Dp = 36.dp
 ) {
-    val barHeights = floatArrayOf(0.30f, 0.62f, 0.90f, 0.56f, 0.34f)
-    Box(
-        modifier = modifier
-            .size(size)
-            .background(color = Color(0xFF0B0B0D), shape = RoundedCornerShape(size * 0.27f)),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.size(size * 0.62f)) {
-            val w = this.size.width
-            val h = this.size.height
-            val count = barHeights.size
-            val gap = w * 0.085f
-            val barW = (w - gap * (count - 1)) / count
-            val radius = CornerRadius(barW / 2f, barW / 2f)
+    val barHeights = floatArrayOf(0.28f, 0.56f, 0.70f, 0.50f, 0.30f)
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val cx = w / 2f
+        val cy = h / 2f
+        val corner = CornerRadius(w * 0.27f, h * 0.27f)
 
-            for (i in 0 until count) {
-                val barH = h * barHeights[i]
-                val left = i * (barW + gap)
-                val top = (h - barH) / 2f
-                val color = when (i) {
-                    2 -> Color(0xFFFF3B30)
-                    0, 4 -> Color(0xFFC7C7CC)
-                    else -> Color.White
-                }
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(left, top),
-                    size = Size(barW, barH),
-                    cornerRadius = radius
+        // Anodized graphite radial squircle base
+        drawRoundRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF292D36), Color(0xFF121318), Color(0xFF060709)),
+                center = Offset(cx, h * 0.28f),
+                radius = w * 0.88f
+            ),
+            topLeft = Offset.Zero,
+            size = this.size,
+            cornerRadius = corner
+        )
+
+        // Subtle warm vermilion backlight bloom behind center needle
+        drawRoundRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x32FF3B30), Color(0x0AFF3B30), Color.Transparent),
+                center = Offset(cx, cy * 1.06f),
+                radius = w * 0.42f
+            ),
+            topLeft = Offset.Zero,
+            size = this.size,
+            cornerRadius = corner
+        )
+
+        // Machined outer dial hairline & top specular edge
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0x4DFFFFFF), Color(0x14FFFFFF), Color(0x26FFFFFF))
+            ),
+            topLeft = Offset(w * 0.02f, h * 0.02f),
+            size = Size(w * 0.96f, h * 0.96f),
+            cornerRadius = CornerRadius(w * 0.255f, h * 0.255f),
+            style = Stroke(width = w * 0.028f)
+        )
+
+        // Subtle inner calibration arc segments
+        val arcSize = Size(w * 0.66f, h * 0.66f)
+        val arcTopLeft = Offset((w - arcSize.width) / 2f, (h - arcSize.height) / 2f)
+        drawArc(
+            color = Color(0x48FFFFFF),
+            startAngle = 212f,
+            sweepAngle = 116f,
+            useCenter = false,
+            topLeft = arcTopLeft,
+            size = arcSize,
+            style = Stroke(width = w * 0.018f, cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = Color(0x22FFFFFF),
+            startAngle = 38f,
+            sweepAngle = 104f,
+            useCenter = false,
+            topLeft = arcTopLeft,
+            size = arcSize,
+            style = Stroke(width = w * 0.016f, cap = StrokeCap.Round)
+        )
+
+        // 5 optically balanced capsule bars + apex REC dot
+        val innerW = w * 0.62f
+        val innerH = h * 0.62f
+        val startX = (w - innerW) / 2f
+        val gap = innerW * 0.095f
+        val barW = (innerW - gap * (barHeights.size - 1)) / barHeights.size
+        val barRadius = CornerRadius(barW / 2f, barW / 2f)
+        val waveCenterY = h * 0.54f
+
+        for (i in barHeights.indices) {
+            val barH = innerH * barHeights[i]
+            val left = startX + i * (barW + gap)
+            val top = waveCenterY - barH / 2f
+            val brush = when (i) {
+                2 -> Brush.verticalGradient(
+                    colors = listOf(Color(0xFFFF6961), Color(0xFFFF3B30), Color(0xFFD9241B)),
+                    startY = top,
+                    endY = top + barH
+                )
+                0, 4 -> Brush.verticalGradient(
+                    colors = listOf(Color(0xFFD5D9E2), Color(0xFF787E8C)),
+                    startY = top,
+                    endY = top + barH
+                )
+                else -> Brush.verticalGradient(
+                    colors = listOf(Color.White, Color(0xFFBFC5D0)),
+                    startY = top,
+                    endY = top + barH
                 )
             }
+            drawRoundRect(
+                brush = brush,
+                topLeft = Offset(left, top),
+                size = Size(barW, barH),
+                cornerRadius = barRadius
+            )
         }
+
+        // Signature floating live REC dot at optical apex
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFFFF8A82), Color(0xFFFF3B30), Color(0xFFD12118)),
+                center = Offset(cx - barW * 0.12f, h * 0.24f),
+                radius = barW * 0.65f
+            ),
+            radius = barW * 0.44f,
+            center = Offset(cx, h * 0.255f)
+        )
     }
 }
 

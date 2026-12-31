@@ -16,6 +16,9 @@ interface TranscriptDao {
     @Query("UPDATE transcripts SET text = :text, toneLabel = :toneLabel WHERE id = :id")
     suspend fun updateText(id: Long, text: String, toneLabel: String)
 
+    @Query("SELECT audioPath FROM transcripts WHERE id = :id")
+    suspend fun getAudioPath(id: Long): String?
+
     @Query("DELETE FROM transcripts WHERE id = :id")
     suspend fun deleteById(id: Long)
 

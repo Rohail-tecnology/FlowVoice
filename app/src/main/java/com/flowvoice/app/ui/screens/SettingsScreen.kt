@@ -89,6 +89,9 @@ fun SettingsScreen(
     onAdaptiveFallbackChange: (Boolean) -> Unit,
     onSmartPerAppChange: (Boolean) -> Unit,
     onCommandModeChange: (Boolean) -> Unit,
+    onSoundCuesChange: (Boolean) -> Unit,
+    onLocalAudioReplayChange: (Boolean) -> Unit,
+    onReplayOnboarding: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val settings = uiState.settings
@@ -326,6 +329,20 @@ fun SettingsScreen(
                 checked = settings.commandModeEnabled,
                 onCheckedChange = onCommandModeChange
             )
+            SettingsDivider()
+            SettingsToggleRow(
+                title = "Start & stop click",
+                subtitle = "Subtle audio cue when the mic opens and closes.",
+                checked = settings.soundCuesEnabled,
+                onCheckedChange = onSoundCuesChange
+            )
+            SettingsDivider()
+            SettingsToggleRow(
+                title = "24h local audio replay",
+                subtitle = "Keeps clips privately on device (max 20 MB) to check mic vs. AI errors.",
+                checked = settings.localAudioReplayEnabled,
+                onCheckedChange = onLocalAudioReplayChange
+            )
         }
 
         // Writing style & language
@@ -518,6 +535,15 @@ fun SettingsScreen(
                     }
                 }
             }
+            SettingsDivider()
+            TextButton(
+                onClick = onReplayOnboarding,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("Replay setup guide")
+            }
         }
 
         // Subtle privacy footnote (no loud box!)
@@ -535,7 +561,7 @@ fun SettingsScreen(
                 modifier = Modifier.size(15.dp).padding(top = 1.dp)
             )
             Text(
-                text = "FlowVoice blocks password, PIN, OTP, and password-manager fields, never logs keystrokes, deletes audio right after transcription, and calls Groq directly over HTTPS with your own encrypted key. When continuing mid-sentence in another app, up to 80 chars before the cursor may be sent.",
+                text = "FlowVoice blocks password, PIN, OTP, and password-manager fields, never logs keystrokes, deletes audio right after transcription (unless 24h local replay is turned on), and calls Groq directly over HTTPS with your own encrypted key. When continuing mid-sentence in another app, up to 80 chars before the cursor may be sent.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

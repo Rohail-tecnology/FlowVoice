@@ -51,6 +51,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.graphics.ColorUtils
 import com.flowvoice.app.MainActivity
 import com.flowvoice.app.R
+import com.flowvoice.app.data.audio.SoundCuePlayer
 import com.flowvoice.app.data.audio.VoiceRecorder
 import com.flowvoice.app.data.local.SecureKeyStore
 import com.flowvoice.app.domain.model.AppToneResolver
@@ -94,6 +95,7 @@ import kotlin.math.sin
 class OverlayDictationService : Service() {
 
     @Inject lateinit var voiceRecorder: VoiceRecorder
+    @Inject lateinit var soundCuePlayer: SoundCuePlayer
     @Inject lateinit var repository: TranscriptionRepository
     @Inject lateinit var secureKeyStore: SecureKeyStore
 
@@ -109,6 +111,7 @@ class OverlayDictationService : Service() {
     private var waveformView: DynamicWaveView? = null
     private var resultGlyph: ResultGlyphView? = null
     private var statusText: TextView? = null
+    private var undoActionView: TextView? = null
 
     private var dismissView: DismissTargetView? = null
     private var dismissParams: WindowManager.LayoutParams? = null
@@ -130,14 +133,21 @@ class OverlayDictationService : Service() {
     private var pendingBeforeCursor: String? = null
     private var pendingActivePackage: String? = null
     private var pendingRetry: PendingRetryUpload? = null
+    private var pendingUndo: PendingUndo? = null
     private var isCommandRecording = false
     private var commandExistingText: String? = null
+    private var commandReplaceRange: IntRange? = null
     private var isShowingFeedback = false
     private var focusAllowed = false
     private var isDragging = false
     private var dockedLeft = false
     private var yFraction = DEFAULT_Y_FRACTION
     private var lastKeyboardTop: Int? = null
+
+    private data class PendingUndo(
+        val previousText: String,
+        val expectedTarget: TargetFieldSnapshot?
+    )
 
     private data class PendingRetryUpload(
         val audioFile: File,
@@ -538,11 +548,34 @@ class OverlayDictationService : Service() {
         }
         statusText = label
 
+        val undoBtn = TextView(this).apply {
+            text = "Undo"
+            setTextColor(COLOR_WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.parseColor("#2AFFFFFF"))
+                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(10)
+            }
+            visibility = View.GONE
+        }
+        undoActionView = undoBtn
+
         content.addView(mark)
         content.addView(dot)
         content.addView(waveform)
         content.addView(glyph)
         content.addView(label)
+        content.addView(undoBtn)
 
         body.addView(content)
         shell.addView(body)
@@ -692,7 +725,11 @@ class OverlayDictationService : Service() {
                     } else if (!longPressed && event.actionMasked == MotionEvent.ACTION_UP) {
                         shell.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         shell.performClick()
-                        handleTap()
+                        if (isTapOnUndoButton(event.rawX, event.rawY)) {
+                            performUndoLastInsert()
+                        } else {
+                            handleTap()
+                        }
                     }
                     true
                 }
@@ -867,8 +904,32 @@ class OverlayDictationService : Service() {
         isOverDismiss = false
     }
 
+    private fun isTapOnUndoButton(rawX: Float, rawY: Float): Boolean {
+        val btn = undoActionView ?: return false
+        if (btn.visibility != View.VISIBLE || pendingUndo == null) return false
+        val loc = IntArray(2)
+        btn.getLocationOnScreen(loc)
+        val slop = dp(8)
+        return rawX >= loc[0] - slop && rawX <= loc[0] + btn.width + slop &&
+            rawY >= loc[1] - slop && rawY <= loc[1] + btn.height + slop
+    }
+
+    private fun performUndoLastInsert() {
+        val undo = pendingUndo ?: return
+        pendingUndo = null
+        resetJob?.cancel()
+        val ok = FlowVoiceAccessibilityService.restoreFieldText(undo.previousText, undo.expectedTarget)
+        if (ok) {
+            showFeedbackPill("Undone", isSuccess = true, holdMs = UNDO_CONFIRM_HOLD_MS)
+        } else {
+            showFeedbackPill("Couldn't undo", isSuccess = false, holdMs = UNDO_CONFIRM_HOLD_MS)
+        }
+    }
+
     private fun handleTap() {
         resetJob?.cancel()
+        pendingUndo = null
+        undoActionView?.visibility = View.GONE
         isShowingFeedback = false
         when (pillState) {
             PillState.IDLE -> {
@@ -922,18 +983,23 @@ class OverlayDictationService : Service() {
             retainOnFailure = true
         )
             .onSuccess { transcript ->
-                val result = FlowVoiceAccessibilityService.insertOrCopy(
+                val outcome = FlowVoiceAccessibilityService.insertOrCopyWithUndo(
                     this@OverlayDictationService,
                     transcript.text,
                     replaceAll = false,
                     expectedTarget = upload.expectedTarget
                 )
                 pillState = PillState.IDLE
-                val baseMsg = when (result) {
-                    FlowVoiceAccessibilityService.WriteResult.INSERTED -> "Inserted"
-                    FlowVoiceAccessibilityService.WriteResult.TARGET_CHANGED -> "Copied"
-                    FlowVoiceAccessibilityService.WriteResult.FAILED -> "Copied"
+                val inserted = outcome.result == FlowVoiceAccessibilityService.WriteResult.INSERTED
+                if (inserted) {
+                    secureKeyStore.markInsertedOutsideApp()
+                    pendingUndo = outcome.previousText?.let { prev ->
+                        PendingUndo(prev, upload.expectedTarget)
+                    }
+                } else {
+                    pendingUndo = null
                 }
+                val baseMsg = if (inserted) "Inserted" else "Copied"
                 val label = transcript.toneLabel
                 val degradedSuffix = when {
                     label == "Raw" -> " · Raw"
@@ -943,10 +1009,12 @@ class OverlayDictationService : Service() {
                 showFeedbackPill(
                     text = baseMsg + degradedSuffix,
                     isSuccess = true,
-                    degraded = degradedSuffix.isNotEmpty()
+                    degraded = degradedSuffix.isNotEmpty(),
+                    showUndo = inserted && pendingUndo != null
                 )
             }
             .onFailure { error ->
+                pendingUndo = null
                 val shortErr = shortErrorLabel(error.message, fallback = "Try again")
                 if (upload.audioFile.exists()) {
                     pendingRetry = upload
@@ -980,11 +1048,16 @@ class OverlayDictationService : Service() {
     private fun beginRecordingSession(commandMode: Boolean) {
         if (pillState != PillState.IDLE) return
         val targetSnapshot = FlowVoiceAccessibilityService.captureTargetSnapshot()
-        val existing = if (commandMode) FlowVoiceAccessibilityService.readFocusedText() else null
+        val commandTarget = if (commandMode) FlowVoiceAccessibilityService.readCommandTarget() else null
         val beforeCursor = if (!commandMode) FlowVoiceAccessibilityService.readCursorContext() else null
 
-        isCommandRecording = commandMode && !existing.isNullOrBlank()
-        commandExistingText = existing
+        isCommandRecording = commandMode && commandTarget != null
+        commandExistingText = commandTarget?.text
+        commandReplaceRange = if (commandTarget?.selStart != null && commandTarget.selEnd != null) {
+            commandTarget.selStart until commandTarget.selEnd
+        } else {
+            null
+        }
         pendingTargetSnapshot = targetSnapshot
         pendingBeforeCursor = beforeCursor
         pendingActivePackage = targetSnapshot?.packageName?.takeIf { it.isNotBlank() }
@@ -992,7 +1065,11 @@ class OverlayDictationService : Service() {
 
         val settings = secureKeyStore.loadSettings()
         val tone = AppToneResolver.resolveTone(pendingActivePackage, settings.toneMode, settings.smartPerAppTone)
-        val tag = if (isCommandRecording) "Cmd" else tone.label
+        val tag = when {
+            isCommandRecording && commandReplaceRange != null -> "Edit sel"
+            isCommandRecording -> "Cmd"
+            else -> tone.label
+        }
         val accent = if (isCommandRecording) COLOR_AMBER else COLOR_RED
         val mode = if (isCommandRecording) CapsuleMode.COMMAND else CapsuleMode.RECORDING
 
@@ -1037,6 +1114,7 @@ class OverlayDictationService : Service() {
                             HapticFeedbackConstants.VIRTUAL_KEY
                         }
                         pillShell?.performHapticFeedback(haptic)
+                        if (settings.soundCuesEnabled) soundCuePlayer.playStart()
                         playTransitionPop()
                         startTimerAndAmplitude(tag)
                     }
@@ -1045,6 +1123,7 @@ class OverlayDictationService : Service() {
                         pillState = PillState.IDLE
                         isCommandRecording = false
                         commandExistingText = null
+                        commandReplaceRange = null
                         pendingTargetSnapshot = null
                         pendingBeforeCursor = null
                         pendingActivePackage = null
@@ -1061,15 +1140,20 @@ class OverlayDictationService : Service() {
         liveDot?.setRunning(false)
         pillBody?.setAmplitude(0f)
 
+        val settings = secureKeyStore.loadSettings()
+        if (settings.soundCuesEnabled) soundCuePlayer.playStop()
+
         val sessionId = activeSessionId
         activeSessionId = null
         val runningCommand = isCommandRecording
         val targetText = commandExistingText
+        val replaceRange = commandReplaceRange
         val expectedTarget = pendingTargetSnapshot
         val beforeCursor = pendingBeforeCursor
         val activePkg = pendingActivePackage
         isCommandRecording = false
         commandExistingText = null
+        commandReplaceRange = null
         pendingTargetSnapshot = null
         pendingBeforeCursor = null
         pendingActivePackage = null
@@ -1086,7 +1170,6 @@ class OverlayDictationService : Service() {
         pillShell?.contentDescription = statusLabel
         playTransitionPop()
 
-        val settings = secureKeyStore.loadSettings()
         scope.launch {
             val audioFile = voiceRecorder.stop(sessionId)
                 .getOrElse { error ->
@@ -1098,21 +1181,28 @@ class OverlayDictationService : Service() {
             if (runningCommand && !targetText.isNullOrBlank()) {
                 repository.executeVoiceCommand(audioFile, targetText, settings)
                     .onSuccess { edited ->
-                        val result = FlowVoiceAccessibilityService.insertOrCopy(
+                        val outcome = FlowVoiceAccessibilityService.insertOrCopyWithUndo(
                             this@OverlayDictationService,
                             edited,
-                            replaceAll = true,
-                            expectedTarget = expectedTarget
+                            replaceAll = replaceRange == null,
+                            expectedTarget = expectedTarget,
+                            replaceRange = replaceRange
                         )
                         pillState = PillState.IDLE
-                        val msg = when (result) {
-                            FlowVoiceAccessibilityService.WriteResult.INSERTED -> "Updated"
-                            FlowVoiceAccessibilityService.WriteResult.TARGET_CHANGED -> "Copied"
-                            FlowVoiceAccessibilityService.WriteResult.FAILED -> "Copied"
+                        val inserted = outcome.result == FlowVoiceAccessibilityService.WriteResult.INSERTED
+                        if (inserted) {
+                            secureKeyStore.markInsertedOutsideApp()
+                            pendingUndo = outcome.previousText?.let { prev ->
+                                PendingUndo(prev, expectedTarget)
+                            }
+                        } else {
+                            pendingUndo = null
                         }
-                        showFeedbackPill(msg, isSuccess = true)
+                        val msg = if (inserted) "Updated" else "Copied"
+                        showFeedbackPill(msg, isSuccess = true, showUndo = inserted && pendingUndo != null)
                     }
                     .onFailure { error ->
+                        pendingUndo = null
                         pillState = PillState.IDLE
                         showFeedbackPill(shortErrorLabel(error.message, fallback = "Try again"), isSuccess = false)
                     }
@@ -1214,6 +1304,7 @@ class OverlayDictationService : Service() {
             visibility = View.GONE
         }
         resultGlyph?.visibility = View.GONE
+        undoActionView?.visibility = View.GONE
         liveDot?.apply {
             visibility = if (showRecordDot) View.VISIBLE else View.GONE
             setDotColor(accentColor)
@@ -1237,7 +1328,8 @@ class OverlayDictationService : Service() {
         isSuccess: Boolean,
         degraded: Boolean = false,
         holdMs: Long? = null,
-        isRetryPrompt: Boolean = false
+        isRetryPrompt: Boolean = false,
+        showUndo: Boolean = false
     ) {
         isShowingFeedback = true
         liveDot?.apply {
@@ -1264,9 +1356,9 @@ class OverlayDictationService : Service() {
         }
         (pillBody?.getChildAt(0) as? LinearLayout)?.apply {
             minimumHeight = dp(PILL_HEIGHT_DP)
-            setPadding(dp(13), dp(8), dp(17), dp(8))
+            setPadding(dp(13), dp(8), if (showUndo) dp(10) else dp(17), dp(8))
         }
-        pillShell?.contentDescription = text
+        pillShell?.contentDescription = if (showUndo) "$text. Tap Undo to revert." else text
 
         resultGlyph?.apply {
             visibility = View.VISIBLE
@@ -1278,13 +1370,25 @@ class OverlayDictationService : Service() {
             visibility = View.VISIBLE
             animate().alpha(1f).setDuration(120L).start()
         }
+        undoActionView?.apply {
+            visibility = if (showUndo) View.VISIBLE else View.GONE
+            if (showUndo) {
+                alpha = 0f
+                animate().alpha(1f).setDuration(140L).start()
+            }
+        }
         playTransitionPop()
 
         resetJob?.cancel()
-        val delayMs = holdMs ?: if (isSuccess && !degraded) FEEDBACK_HOLD_MS else FEEDBACK_ERROR_HOLD_MS
+        val delayMs = holdMs ?: when {
+            showUndo -> UNDO_HOLD_MS
+            isSuccess && !degraded -> FEEDBACK_HOLD_MS
+            else -> FEEDBACK_ERROR_HOLD_MS
+        }
         resetJob = scope.launch {
             delay(delayMs)
             isShowingFeedback = false
+            pendingUndo = null
             if (pillState == PillState.RETRY) {
                 clearPendingRetry()
                 pillState = PillState.IDLE
@@ -1307,6 +1411,8 @@ class OverlayDictationService : Service() {
         }
         resultGlyph?.visibility = View.GONE
         statusText?.visibility = View.GONE
+        undoActionView?.visibility = View.GONE
+        pendingUndo = null
         brandMark?.apply {
             visibility = View.VISIBLE
             setRunning(pillShell?.visibility == View.VISIBLE)
@@ -1903,6 +2009,8 @@ class OverlayDictationService : Service() {
         private const val FEEDBACK_HOLD_MS = 1_450L
         private const val FEEDBACK_ERROR_HOLD_MS = 2_400L
         private const val RETRY_PILL_HOLD_MS = 8_000L
+        private const val UNDO_HOLD_MS = 5_000L
+        private const val UNDO_CONFIRM_HOLD_MS = 1_200L
 
         private const val ORB_SIZE_DP = 48
         private const val PILL_HEIGHT_DP = 44

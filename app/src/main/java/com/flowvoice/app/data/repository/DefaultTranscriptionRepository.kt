@@ -1,5 +1,6 @@
 package com.flowvoice.app.data.repository
 
+import com.flowvoice.app.data.audio.LocalAudioVault
 import com.flowvoice.app.data.local.SecureKeyStore
 import com.flowvoice.app.data.local.TranscriptDao
 import com.flowvoice.app.data.local.TranscriptEntity
@@ -29,7 +30,8 @@ class DefaultTranscriptionRepository @Inject constructor(
     private val groqSttClient: GroqSttClient,
     private val groqTextCleanupClient: GroqTextCleanupClient,
     private val transcriptDao: TranscriptDao,
-    private val secureKeyStore: SecureKeyStore
+    private val secureKeyStore: SecureKeyStore,
+    private val localAudioVault: LocalAudioVault
 ) : TranscriptionRepository {
 
     override fun observeHistory(): Flow<List<Transcript>> =
@@ -57,12 +59,18 @@ class DefaultTranscriptionRepository @Inject constructor(
                 }
             val sttMs = ((System.nanoTime() - sttStartNs) / 1_000_000L).coerceAtLeast(0L)
 
+            val savedAudioPath = if (settings.localAudioReplayEnabled) {
+                localAudioVault.saveClip(audioFile)
+            } else {
+                null
+            }
             // Upload succeeded — delete temp audio immediately for user privacy.
             audioFile.delete()
             shouldDeleteOnExit = false
 
             val rawClean = response.text.trim()
             if (rawClean.isBlank()) {
+                localAudioVault.deleteClip(savedAudioPath)
                 return@withContext Result.failure(
                     IllegalStateException("No speech detected. Try speaking a bit closer to the mic.")
                 )
@@ -134,7 +142,8 @@ class DefaultTranscriptionRepository @Inject constructor(
                 polishModelLabel = polishLabel,
                 avgLogProb = response.avgLogProb,
                 sttMillis = sttMs,
-                polishMillis = if (polishResult.status == PolishStatus.SKIPPED_EXACT) 0L else polishMs
+                polishMillis = if (polishResult.status == PolishStatus.SKIPPED_EXACT) 0L else polishMs,
+                audioPath = savedAudioPath
             )
             val id = transcriptDao.insert(entity)
             Result.success(entity.copy(id = id).toDomain())
@@ -222,10 +231,12 @@ class DefaultTranscriptionRepository @Inject constructor(
         }
 
     override suspend fun deleteTranscript(id: Long) = withContext(Dispatchers.IO) {
+        localAudioVault.deleteClip(transcriptDao.getAudioPath(id))
         transcriptDao.deleteById(id)
     }
 
     override suspend fun clearHistory() = withContext(Dispatchers.IO) {
+        localAudioVault.clearAll()
         transcriptDao.deleteAll()
     }
 }

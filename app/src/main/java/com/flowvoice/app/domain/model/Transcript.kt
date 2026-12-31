@@ -17,7 +17,8 @@ data class Transcript(
     val polishModelLabel: String? = null,
     val avgLogProb: Double? = null,
     val sttMillis: Long? = null,
-    val polishMillis: Long? = null
+    val polishMillis: Long? = null,
+    val audioPath: String? = null
 ) {
     val wordCount: Int
         get() = text.trim().split(WHITESPACE_REGEX).count { it.isNotEmpty() }
@@ -249,7 +250,9 @@ data class DictationSettings(
     val polishModel: PolishModel = PolishModel.SMART,
     val adaptiveAccuracyFallback: Boolean = true,
     val smartPerAppTone: Boolean = true,
-    val commandModeEnabled: Boolean = false
+    val commandModeEnabled: Boolean = false,
+    val soundCuesEnabled: Boolean = false,
+    val localAudioReplayEnabled: Boolean = false
 ) {
     fun selectedLanguageCodes(): Set<String> = languageCode
         .split(',')
@@ -379,5 +382,75 @@ data class DictationSettings(
             "fr" to "French",
             "de" to "German"
         )
+    }
+}
+
+/**
+ * Pure-Kotlin helper that finds newly corrected names or terms when a user edits a note
+ * in Journal (e.g., "prayer" -> "Priya"), without watching keystrokes in other apps.
+ */
+object DictionaryLearner {
+    private val TOKEN_STRIP_REGEX = Regex("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}]+$")
+    private val STOPWORDS = setOf(
+        "the", "and", "for", "with", "that", "this", "from", "have", "will", "your",
+        "about", "would", "there", "their", "what", "when", "where", "which", "were",
+        "been", "also", "just", "very", "into", "than", "then", "some", "more", "like",
+        "make", "good", "okay", "sure", "please", "thank", "thanks", "hello", "hey",
+        "main", "nahi", "kya", "hai", "aur", "par", "bhi", "kar", "raha", "rahi", "kal"
+    )
+
+    fun suggestTerms(
+        original: String,
+        edited: String,
+        existingTerms: List<String>,
+        maxSuggestions: Int = 3
+    ): List<String> {
+        if (original.isBlank() || edited.isBlank()) return emptyList()
+        val origTokens = original.split(WHITESPACE_REGEX).mapNotNull(::cleanToken)
+        val editTokens = edited.split(WHITESPACE_REGEX).mapNotNull(::cleanToken)
+        if (origTokens == editTokens) return emptyList()
+
+        // Trim identical prefix and suffix to isolate what the user actually corrected.
+        var start = 0
+        while (start < origTokens.size && start < editTokens.size &&
+            origTokens[start] == editTokens[start]
+        ) {
+            start++
+        }
+        var origEnd = origTokens.lastIndex
+        var editEnd = editTokens.lastIndex
+        while (origEnd >= start && editEnd >= start &&
+            origTokens[origEnd] == editTokens[editEnd]
+        ) {
+            origEnd--
+            editEnd--
+        }
+        if (editEnd < start) return emptyList()
+
+        val origLowerSet = origTokens.map { it.lowercase(Locale.ROOT) }.toSet()
+        val existingLower = existingTerms.map { it.lowercase(Locale.ROOT) }.toSet()
+        val added = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+
+        for (i in start..editEnd) {
+            val token = editTokens[i]
+            val lower = token.lowercase(Locale.ROOT)
+            val isWorthLearning = token.length >= 3 &&
+                lower !in STOPWORDS &&
+                lower !in existingLower &&
+                lower !in origLowerSet &&
+                seen.add(lower) &&
+                (token.any { it.isUpperCase() } || token.any { it.isDigit() } || i <= origEnd)
+            if (isWorthLearning) {
+                added.add(token)
+                if (added.size >= maxSuggestions) break
+            }
+        }
+        return added
+    }
+
+    private fun cleanToken(raw: String): String? {
+        val cleaned = TOKEN_STRIP_REGEX.replace(raw, "")
+        return cleaned.takeIf { it.length >= 2 }
     }
 }

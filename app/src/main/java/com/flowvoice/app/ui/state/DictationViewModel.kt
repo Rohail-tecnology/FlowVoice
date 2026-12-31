@@ -2,6 +2,7 @@ package com.flowvoice.app.ui.state
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.flowvoice.app.data.audio.LocalAudioVault
 import com.flowvoice.app.data.audio.VoiceRecorder
 import com.flowvoice.app.data.local.SecureKeyStore
 import com.flowvoice.app.data.remote.GroqSttClient
@@ -36,6 +37,7 @@ data class DictationUiState(
     val history: List<Transcript> = emptyList(),
     val hasApiKey: Boolean = false,
     val hasPendingRetry: Boolean = false,
+    val hasCompletedOnboarding: Boolean = true,
     val settings: DictationSettings = DictationSettings(),
     val errorMessage: String? = null
 )
@@ -43,6 +45,7 @@ data class DictationUiState(
 @HiltViewModel
 class DictationViewModel @Inject constructor(
     private val voiceRecorder: VoiceRecorder,
+    private val localAudioVault: LocalAudioVault,
     private val repository: TranscriptionRepository,
     private val groqSttClient: GroqSttClient,
     private val secureKeyStore: SecureKeyStore
@@ -51,6 +54,7 @@ class DictationViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(
         DictationUiState(
             hasApiKey = false,
+            hasCompletedOnboarding = secureKeyStore.hasCompletedOnboarding(),
             settings = secureKeyStore.loadSettings()
         )
     )
@@ -65,16 +69,27 @@ class DictationViewModel @Inject constructor(
     init {
         viewModelScope.launch(Dispatchers.IO) {
             voiceRecorder.pruneStaleFiles()
+            localAudioVault.prune()
             val hasKey = secureKeyStore.hasApiKey()
             _uiState.update { it.copy(hasApiKey = hasKey) }
         }
         viewModelScope.launch {
             repository.observeHistory().collect { items ->
                 _uiState.update { state ->
+                    // Never ambush upgrading users who already have a working Groq key + history.
+                    val onboardingDone = state.hasCompletedOnboarding ||
+                        (state.hasApiKey && items.isNotEmpty())
+                    if (onboardingDone && !state.hasCompletedOnboarding) {
+                        secureKeyStore.setOnboardingCompleted(true)
+                    }
                     val refreshedLatest = state.latestTranscript?.let { current ->
                         items.firstOrNull { it.id == current.id }
                     } ?: items.firstOrNull()
-                    state.copy(history = items, latestTranscript = refreshedLatest)
+                    state.copy(
+                        history = items,
+                        latestTranscript = refreshedLatest,
+                        hasCompletedOnboarding = onboardingDone
+                    )
                 }
             }
         }
@@ -286,6 +301,36 @@ class DictationViewModel @Inject constructor(
     fun updateAdaptiveAccuracyFallback(enabled: Boolean) = updateSettings { it.copy(adaptiveAccuracyFallback = enabled) }
     fun updateSmartPerAppTone(enabled: Boolean) = updateSettings { it.copy(smartPerAppTone = enabled) }
     fun updateCommandMode(enabled: Boolean) = updateSettings { it.copy(commandModeEnabled = enabled) }
+    fun updateSoundCues(enabled: Boolean) = updateSettings { it.copy(soundCuesEnabled = enabled) }
+    fun updateLocalAudioReplay(enabled: Boolean) {
+        updateSettings { it.copy(localAudioReplayEnabled = enabled) }
+        if (!enabled) {
+            viewModelScope.launch(Dispatchers.IO) { localAudioVault.clearAll() }
+        }
+    }
+
+    fun addDictionaryTerm(term: String) {
+        val clean = term.trim()
+        if (clean.isEmpty()) return
+        val existing = _uiState.value.settings.personalDictionaryList()
+        if (existing.any { it.equals(clean, ignoreCase = true) }) return
+        val merged = (existing + clean).joinToString(", ")
+        updateSettings { it.copy(personalDictionary = merged) }
+    }
+
+    fun applyOnboardingPreset(languageCode: String, toneMode: ToneMode) {
+        updateSettings { it.copy(languageCode = languageCode, toneMode = toneMode) }
+    }
+
+    fun completeOnboarding() {
+        secureKeyStore.setOnboardingCompleted(true)
+        _uiState.update { it.copy(hasCompletedOnboarding = true) }
+    }
+
+    fun replayOnboarding() {
+        secureKeyStore.setOnboardingCompleted(false)
+        _uiState.update { it.copy(hasCompletedOnboarding = false) }
+    }
 
     private fun updateSettings(transform: (DictationSettings) -> DictationSettings) {
         val updated = transform(_uiState.value.settings)

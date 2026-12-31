@@ -18,7 +18,8 @@ data class TranscriptEntity(
     val polishModelLabel: String? = null,
     val avgLogProb: Double? = null,
     val sttMillis: Long? = null,
-    val polishMillis: Long? = null
+    val polishMillis: Long? = null,
+    val audioPath: String? = null
 )
 
 fun TranscriptEntity.toDomain(): Transcript = Transcript(
@@ -33,5 +34,6 @@ fun TranscriptEntity.toDomain(): Transcript = Transcript(
     polishModelLabel = polishModelLabel,
     avgLogProb = avgLogProb,
     sttMillis = sttMillis,
-    polishMillis = polishMillis
+    polishMillis = polishMillis,
+    audioPath = audioPath
 )

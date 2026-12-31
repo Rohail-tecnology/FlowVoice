@@ -40,6 +40,7 @@ import androidx.navigation.compose.rememberNavController
 import com.flowvoice.app.service.OverlayDictationService
 import com.flowvoice.app.ui.screens.HistoryScreen
 import com.flowvoice.app.ui.screens.HomeScreen
+import com.flowvoice.app.ui.screens.OnboardingScreen
 import com.flowvoice.app.ui.screens.SettingsScreen
 import com.flowvoice.app.ui.state.DictationViewModel
 import kotlinx.coroutines.launch
@@ -70,6 +71,26 @@ fun FlowVoiceRoot(
 
     val showMessage: (String) -> Unit = { message ->
         scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    if (!uiState.hasCompletedOnboarding) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { innerPadding ->
+            OnboardingScreen(
+                uiState = uiState,
+                amplitude = amplitude,
+                onApplyPreset = viewModel::applyOnboardingPreset,
+                onSaveApiKey = { key -> viewModel.saveApiKey(key, showMessage) },
+                onTestApiKey = viewModel::testApiKey,
+                onToggleRecording = viewModel::toggleRecording,
+                onFinish = viewModel::completeOnboarding,
+                onShowMessage = showMessage,
+                modifier = Modifier.padding(innerPadding)
+            )
+        }
+        return
     }
 
     val navigateTo: (Destination) -> Unit = { destination ->
@@ -152,6 +173,8 @@ fun FlowVoiceRoot(
             composable(Destination.History.route) {
                 HistoryScreen(
                     transcripts = uiState.history,
+                    dictionaryTerms = uiState.settings.personalDictionaryList(),
+                    onAddDictionaryTerm = viewModel::addDictionaryTerm,
                     onDelete = viewModel::deleteTranscript,
                     onClearAll = viewModel::clearHistory,
                     onEditSave = { id, text, label ->
@@ -199,7 +222,10 @@ fun FlowVoiceRoot(
                     onPolishModelChange = viewModel::updatePolishModel,
                     onAdaptiveFallbackChange = viewModel::updateAdaptiveAccuracyFallback,
                     onSmartPerAppChange = viewModel::updateSmartPerAppTone,
-                    onCommandModeChange = viewModel::updateCommandMode
+                    onCommandModeChange = viewModel::updateCommandMode,
+                    onSoundCuesChange = viewModel::updateSoundCues,
+                    onLocalAudioReplayChange = viewModel::updateLocalAudioReplay,
+                    onReplayOnboarding = viewModel::replayOnboarding
                 )
             }
         }

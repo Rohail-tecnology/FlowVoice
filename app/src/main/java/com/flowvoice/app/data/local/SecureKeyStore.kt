@@ -123,7 +123,9 @@ class SecureKeyStore @Inject constructor(
         polishModel = PolishModel.fromId(prefs.getString(KEY_POLISH_MODEL, null)),
         adaptiveAccuracyFallback = prefs.getBoolean(KEY_ADAPTIVE_FALLBACK, true),
         smartPerAppTone = prefs.getBoolean(KEY_SMART_PER_APP, true),
-        commandModeEnabled = prefs.getBoolean(KEY_COMMAND_MODE, false)
+        commandModeEnabled = prefs.getBoolean(KEY_COMMAND_MODE, false),
+        soundCuesEnabled = prefs.getBoolean(KEY_SOUND_CUES, false),
+        localAudioReplayEnabled = prefs.getBoolean(KEY_LOCAL_AUDIO_REPLAY, false)
     )
 
     fun saveSettings(settings: DictationSettings) {
@@ -141,7 +143,23 @@ class SecureKeyStore @Inject constructor(
             .putBoolean(KEY_ADAPTIVE_FALLBACK, settings.adaptiveAccuracyFallback)
             .putBoolean(KEY_SMART_PER_APP, settings.smartPerAppTone)
             .putBoolean(KEY_COMMAND_MODE, settings.commandModeEnabled)
+            .putBoolean(KEY_SOUND_CUES, settings.soundCuesEnabled)
+            .putBoolean(KEY_LOCAL_AUDIO_REPLAY, settings.localAudioReplayEnabled)
             .apply()
+    }
+
+    fun hasCompletedOnboarding(): Boolean = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
+
+    fun setOnboardingCompleted(done: Boolean) {
+        prefs.edit().putBoolean(KEY_ONBOARDING_DONE, done).apply()
+    }
+
+    fun hasInsertedOutsideApp(): Boolean = prefs.getBoolean(KEY_INSERTED_OUTSIDE_APP, false)
+
+    fun markInsertedOutsideApp() {
+        if (!prefs.getBoolean(KEY_INSERTED_OUTSIDE_APP, false)) {
+            prefs.edit().putBoolean(KEY_INSERTED_OUTSIDE_APP, true).apply()
+        }
     }
 
     private fun isPermanentKeyFailure(error: Throwable): Boolean =
@@ -201,5 +219,9 @@ class SecureKeyStore @Inject constructor(
         const val KEY_ADAPTIVE_FALLBACK = "adaptive_accuracy_fallback"
         const val KEY_SMART_PER_APP = "smart_per_app_tone"
         const val KEY_COMMAND_MODE = "command_mode"
+        const val KEY_SOUND_CUES = "sound_cues_enabled"
+        const val KEY_LOCAL_AUDIO_REPLAY = "local_audio_replay_enabled"
+        const val KEY_ONBOARDING_DONE = "onboarding_completed"
+        const val KEY_INSERTED_OUTSIDE_APP = "inserted_outside_app"
     }
 }
