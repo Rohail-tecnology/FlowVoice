@@ -900,7 +900,13 @@ class OverlayDictationService : Service() {
                         showFeedbackPill("Try again", isSuccess = false)
                     }
             } else {
-                repository.transcribeAndSave(audioFile, settings, activePackage = activePkg)
+                val beforeCursor = FlowVoiceAccessibilityService.readCursorContext()
+                repository.transcribeAndSave(
+                    audioFile = audioFile,
+                    settings = settings,
+                    activePackage = activePkg,
+                    textBeforeCursor = beforeCursor
+                )
                     .onSuccess { transcript ->
                         val inserted = FlowVoiceAccessibilityService.insertOrCopy(
                             this@OverlayDictationService,

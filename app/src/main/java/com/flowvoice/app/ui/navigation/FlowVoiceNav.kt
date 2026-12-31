@@ -197,6 +197,8 @@ fun FlowVoiceRoot(
                         OverlayDictationService.refreshMode(context)
                     },
                     onSttModelChange = viewModel::updateSttModel,
+                    onPolishModelChange = viewModel::updatePolishModel,
+                    onAdaptiveFallbackChange = viewModel::updateAdaptiveAccuracyFallback,
                     onSmartPerAppChange = viewModel::updateSmartPerAppTone,
                     onCommandModeChange = viewModel::updateCommandMode
                 )

@@ -8,6 +8,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,16 +20,19 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
- * Hardened 16 kHz mono 16-bit PCM WAV recorder tuned for speech recognition:
- * - Uses [MediaRecorder.AudioSource.VOICE_RECOGNITION] for cleaner voice capture.
- * - Requests transient audio focus so background music/notifications don't drown speech.
- * - Tracks peak loudness to reject accidental silent taps before wasting an API call.
- * - Cleans up stale temp audio files on start so crashes never bloat cacheDir.
+ * Studio-grade 16 kHz mono 16-bit PCM WAV recorder tuned for Whisper accuracy:
+ * - Uses [MediaRecorder.AudioSource.VOICE_RECOGNITION] + hardware [NoiseSuppressor] when available.
+ * - Requests transient audio focus so background media doesn't pollute speech.
+ * - Trims leading/trailing silence (with 220 ms consonant safety pad) to cut Whisper hallucinations.
+ * - Applies gentle peak normalization (-6 dBFS target, max 3.5× gain) for quiet/far-field voices.
+ * - Uses a noise-gated perceptual amplitude curve for lively, responsive UI waveforms.
  */
 @Singleton
 class VoiceRecorder @Inject constructor(
@@ -38,6 +42,7 @@ class VoiceRecorder @Inject constructor(
     private val isRecording = AtomicBoolean(false)
 
     @Volatile private var audioRecord: AudioRecord? = null
+    @Volatile private var noiseSuppressor: NoiseSuppressor? = null
     @Volatile private var recordingThread: Thread? = null
     @Volatile private var outputFile: File? = null
     @Volatile private var peakAmplitude: Float = 0f
@@ -68,6 +73,14 @@ class VoiceRecorder @Inject constructor(
             recorder.release()
             error("Could not initialize the microphone.")
         }
+
+        noiseSuppressor = runCatching {
+            if (NoiseSuppressor.isAvailable()) {
+                NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+            } else {
+                null
+            }
+        }.getOrNull()
 
         requestTransientAudioFocus()
         outputFile = file
@@ -103,12 +116,15 @@ class VoiceRecorder @Inject constructor(
         val audioBytes = validFile.length() - WAV_HEADER_BYTES
         if (!validFile.exists() || audioBytes < MIN_AUDIO_BYTES) {
             validFile.delete()
-            error("Recording was too short. Hold or speak for at least half a second.")
+            error("Recording was too short. Speak for at least half a second.")
         }
         if (peak < SILENCE_PEAK_THRESHOLD) {
             validFile.delete()
             error("No voice detected — try speaking a little closer to the mic.")
         }
+
+        // Trim dead air & gently normalize quiet recordings (best-effort, never loses raw audio).
+        runCatching { optimizeWavForWhisper(validFile) }
         validFile
     }
 
@@ -131,11 +147,14 @@ class VoiceRecorder @Inject constructor(
     private fun releaseRecorder() {
         val rec = audioRecord
         val thread = recordingThread
+        val ns = noiseSuppressor
         audioRecord = null
         recordingThread = null
+        noiseSuppressor = null
 
         runCatching { rec?.stop() }
         thread?.join(THREAD_JOIN_TIMEOUT_MS)
+        runCatching { ns?.release() }
         runCatching { rec?.release() }
         abandonAudioFocus()
         _amplitude.value = 0f
@@ -174,14 +193,14 @@ class VoiceRecorder @Inject constructor(
                     if (read > 0) {
                         out.write(pcmBuffer, 0, read)
                         totalAudioBytes += read
-                        val rms = computeNormalizedRms(pcmBuffer, read)
-                        if (rms > localPeak) localPeak = rms
+                        val amp = computePerceptualAmplitude(pcmBuffer, read)
+                        if (amp > localPeak) localPeak = amp
                         peakAmplitude = localPeak
                         // Fast attack, gentle release for smooth, organic waveform motion.
-                        smoothed = if (rms > smoothed) {
-                            smoothed * 0.35f + rms * 0.65f
+                        smoothed = if (amp > smoothed) {
+                            smoothed * 0.35f + amp * 0.65f
                         } else {
-                            smoothed * 0.72f + rms * 0.28f
+                            smoothed * 0.72f + amp * 0.28f
                         }
                         _amplitude.value = smoothed
                     } else if (read < 0) {
@@ -197,7 +216,73 @@ class VoiceRecorder @Inject constructor(
         }
     }
 
-    private fun computeNormalizedRms(buffer: ByteArray, length: Int): Float {
+    /**
+     * In-place single-pass PCM optimizer:
+     * 1) Trims leading/trailing silence outside active 20 ms frames (+220 ms consonant safety pad).
+     * 2) Gently normalizes quiet speech toward -6 dBFS (max 3.5× gain, zero clipping).
+     */
+    private fun optimizeWavForWhisper(file: File) {
+        val raw = file.readBytes()
+        if (raw.size <= WAV_HEADER_BYTES + MIN_AUDIO_BYTES) return
+        val pcmLength = raw.size - WAV_HEADER_BYTES
+        val sampleCount = pcmLength / 2
+        if (sampleCount < FRAME_SAMPLES * 4) return
+
+        val bb = ByteBuffer.wrap(raw, WAV_HEADER_BYTES, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+        val samples = ShortArray(sampleCount)
+        bb.asShortBuffer().get(samples)
+
+        var maxAbsSample = 0
+        var firstActiveFrame = -1
+        var lastActiveFrame = -1
+        val frameCount = sampleCount / FRAME_SAMPLES
+
+        for (f in 0 until frameCount) {
+            val start = f * FRAME_SAMPLES
+            val end = start + FRAME_SAMPLES
+            var sumSq = 0.0
+            for (i in start until end) {
+                val s = samples[i].toInt()
+                val a = abs(s)
+                if (a > maxAbsSample) maxAbsSample = a
+                sumSq += s.toDouble() * s.toDouble()
+            }
+            val frameRms = sqrt(sumSq / FRAME_SAMPLES)
+            if (frameRms >= TRIM_RMS_THRESHOLD) {
+                if (firstActiveFrame == -1) firstActiveFrame = f
+                lastActiveFrame = f
+            }
+        }
+
+        if (firstActiveFrame == -1 || lastActiveFrame == -1) return
+
+        val startSample = max(0, (firstActiveFrame - PAD_FRAMES) * FRAME_SAMPLES)
+        val endSample = min(sampleCount, (lastActiveFrame + 1 + PAD_FRAMES) * FRAME_SAMPLES)
+        val trimmedCount = endSample - startSample
+        // Guard against over-trimming short utterances.
+        if (trimmedCount < MIN_AUDIO_BYTES / 2) return
+
+        val gain = if (maxAbsSample in NORMALIZE_MIN_PEAK until TARGET_PEAK_INT) {
+            min(MAX_NORMALIZE_GAIN, TARGET_PEAK_INT.toFloat() / maxAbsSample.toFloat())
+        } else {
+            1f
+        }
+
+        val outBytes = trimmedCount * 2
+        val outBuf = ByteBuffer.allocate(WAV_HEADER_BYTES + outBytes).order(ByteOrder.LITTLE_ENDIAN)
+        outBuf.put(buildWavHeader(outBytes.toLong()))
+        for (i in startSample until endSample) {
+            val scaled = if (gain > 1.02f) {
+                (samples[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            } else {
+                samples[i]
+            }
+            outBuf.putShort(scaled)
+        }
+        file.writeBytes(outBuf.array())
+    }
+
+    private fun computePerceptualAmplitude(buffer: ByteArray, length: Int): Float {
         var sum = 0.0
         var samples = 0
         var i = 0
@@ -214,10 +299,10 @@ class VoiceRecorder @Inject constructor(
         return normalized.pow(0.6).toFloat().coerceIn(0f, 1f)
     }
 
-    private fun patchWavHeader(file: File, totalAudioBytes: Long) {
+    private fun buildWavHeader(totalAudioBytes: Long): ByteArray {
         val totalDataLen = totalAudioBytes + 36
         val byteRate = SAMPLE_RATE * CHANNELS * (BITS_PER_SAMPLE / 8)
-        val header = ByteBuffer.allocate(WAV_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
+        return ByteBuffer.allocate(WAV_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray(Charsets.US_ASCII))
             putInt(totalDataLen.toInt())
             put("WAVE".toByteArray(Charsets.US_ASCII))
@@ -231,10 +316,13 @@ class VoiceRecorder @Inject constructor(
             putShort(BITS_PER_SAMPLE.toShort())
             put("data".toByteArray(Charsets.US_ASCII))
             putInt(totalAudioBytes.toInt())
-        }
+        }.array()
+    }
+
+    private fun patchWavHeader(file: File, totalAudioBytes: Long) {
         RandomAccessFile(file, "rw").use { raf ->
             raf.seek(0)
-            raf.write(header.array())
+            raf.write(buildWavHeader(totalAudioBytes))
         }
     }
 
@@ -249,10 +337,17 @@ class VoiceRecorder @Inject constructor(
         const val MIN_BUFFER_BYTES = 4_096
         // ~0.4 seconds minimum speech to prevent accidental tap uploads.
         const val MIN_AUDIO_BYTES = 16_000L * 2 * 4 / 10
-        // Reject near-digital-silence before sending to Whisper (prevents hallucinations).
         const val SILENCE_PEAK_THRESHOLD = 0.015f
         const val THREAD_JOIN_TIMEOUT_MS = 2_000L
         const val MAX_AUDIO_BYTES = 16_000L * 2 * 60 * 5
         const val STALE_FILE_AGE_MS = 30L * 60L * 1000L
+
+        // Silence trimmer & normalizer (20 ms frames @ 16 kHz = 320 samples/frame)
+        const val FRAME_SAMPLES = 320
+        const val PAD_FRAMES = 11 // 220 ms safety pad before & after active speech
+        const val TRIM_RMS_THRESHOLD = 220.0
+        const val NORMALIZE_MIN_PEAK = 800
+        const val TARGET_PEAK_INT = 16_400 // ~ -6 dBFS headroom
+        const val MAX_NORMALIZE_GAIN = 3.5f
     }
 }

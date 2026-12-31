@@ -60,6 +60,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.flowvoice.app.domain.model.BubbleMode
 import com.flowvoice.app.domain.model.DictationSettings
+import com.flowvoice.app.domain.model.PolishModel
 import com.flowvoice.app.domain.model.SttModel
 import com.flowvoice.app.domain.model.ThemeMode
 import com.flowvoice.app.domain.model.ToneMode
@@ -82,6 +83,8 @@ fun SettingsScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     onBubbleModeChange: (BubbleMode) -> Unit,
     onSttModelChange: (SttModel) -> Unit,
+    onPolishModelChange: (PolishModel) -> Unit,
+    onAdaptiveFallbackChange: (Boolean) -> Unit,
     onSmartPerAppChange: (Boolean) -> Unit,
     onCommandModeChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -241,6 +244,40 @@ fun SettingsScreen(
                 }
                 Text(
                     text = settings.sttModel.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            SettingsDivider()
+            SettingsToggleRow(
+                title = "Auto-upgrade noisy clips",
+                subtitle = "Retries low-confidence Fast audio on Accurate Whisper v3 automatically.",
+                checked = settings.adaptiveAccuracyFallback,
+                onCheckedChange = onAdaptiveFallbackChange
+            )
+            SettingsDivider()
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Polish intelligence",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    PolishModel.entries.forEachIndexed { index, model ->
+                        SegmentedButton(
+                            selected = settings.polishModel == model,
+                            onClick = { onPolishModelChange(model) },
+                            shape = SegmentedButtonDefaults.itemShape(index, PolishModel.entries.size),
+                            colors = segmentedColors
+                        ) {
+                            Text(model.label, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+                Text(
+                    text = settings.polishModel.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

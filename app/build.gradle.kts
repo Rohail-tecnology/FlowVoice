@@ -25,8 +25,8 @@ android {
         applicationId = "com.flowvoice.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.4.3"
+        versionCode = 9
+        versionName = "0.5.0"
         buildConfigField("String", "DEFAULT_GROQ_API_KEY", "\"\"")
     }
 

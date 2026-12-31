@@ -184,6 +184,18 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         return extractRealText(node).takeIf { it.isNotBlank() }
     }
 
+    private fun readBeforeCursor(maxChars: Int): String? {
+        val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return null
+        runCatching { node.refresh() }
+        if (!isEditableNonPassword(node)) return null
+        val real = extractRealText(node)
+        if (real.isBlank()) return null
+        val rawStart = node.textSelectionStart
+        val endIdx = if (rawStart < 0) real.length else rawStart.coerceIn(0, real.length)
+        val before = real.substring(0, endIdx).trimEnd()
+        return before.takeLast(maxChars).takeIf { it.isNotBlank() }
+    }
+
     private fun writeText(text: String, replaceAll: Boolean): Boolean {
         val node = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull() ?: return false
         runCatching { node.refresh() }
@@ -279,6 +291,8 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         val keyboardTopPx: StateFlow<Int?> = _keyboardTopPx.asStateFlow()
 
         fun readFocusedText(): String? = instance?.readEditableText()
+
+        fun readCursorContext(maxChars: Int = 160): String? = instance?.readBeforeCursor(maxChars)
 
         fun insertOrCopy(context: Context, text: String, replaceAll: Boolean = false): Boolean {
             val service = instance

@@ -39,12 +39,30 @@ enum class SttModel(
     }
 }
 
+/**
+ * Groq production LLM tiers for transcript cleanup & Command Mode.
+ * Smart (120B) delivers noticeably sharper self-corrections, Hinglish nuance, and rewrites.
+ */
+enum class PolishModel(
+    val modelId: String,
+    val label: String,
+    val description: String
+) {
+    FAST("openai/gpt-oss-20b", "Fast 20B", "1,000 t/s · instant cleanup · \$0.17/M"),
+    SMART("openai/gpt-oss-120b", "Smart 120B", "500 t/s · flagship reasoning & polish · \$0.33/M");
+
+    companion object {
+        fun fromId(id: String?): PolishModel =
+            entries.firstOrNull { it.modelId == id } ?: SMART
+    }
+}
+
 enum class ToneMode(
     val storageKey: String,
     val label: String,
     val description: String
 ) {
-    EXACT("exact", "Exact", "Raw Whisper output — fastest response"),
+    EXACT("exact", "Exact", "Raw Whisper output — skips LLM rewriting"),
     CLEAN("clean", "Clean", "Removes fillers, fixes self-corrections & punctuation"),
     CASUAL("casual", "Casual", "Natural, friendly tone for WhatsApp & chat"),
     PROFESSIONAL("professional", "Work", "Polished clarity for emails & work"),
@@ -90,18 +108,19 @@ enum class BubbleMode(
 }
 
 /**
- * Pure-Kotlin per-app tone resolver (mirrors Wispr Flow's automatic context-aware style).
- * Maps well-known messaging vs. email/work apps to Casual or Work tones when enabled.
+ * Pure-Kotlin per-app context resolver supplying both the active [ToneMode] and
+ * app-specific formatting guidance to the AI polisher.
  */
 object AppToneResolver {
     private val casualKeywords = listOf(
         "whatsapp", "telegram", "instagram", "discord", "messenger",
         "snapchat", "signal", "viber", "twitter", "threads", "messaging", "mms", "sms"
     )
-    private val workKeywords = listOf(
-        "gmail", "outlook", "office", "linkedin", "docs", "notion",
-        "teams", "mail", "proton", "yahoo", "asana", "linear", "jira", "slack"
-    )
+    private val workEmailKeywords = listOf("gmail", "outlook", "mail", "proton", "yahoo")
+    private val workChatKeywords = listOf("slack", "teams", "asana", "linear", "jira")
+    private val docsKeywords = listOf("docs", "notion", "obsidian", "keep", "evernote", "office")
+    private val socialProKeywords = listOf("linkedin")
+    private val aiPromptKeywords = listOf("chatgpt", "openai", "claude", "anthropic", "gemini", "perplexity")
 
     fun resolveTone(
         packageName: String?,
@@ -112,8 +131,36 @@ object AppToneResolver {
         val pkg = packageName.lowercase(Locale.US)
         return when {
             casualKeywords.any { pkg.contains(it) } -> ToneMode.CASUAL
-            workKeywords.any { pkg.contains(it) } -> ToneMode.PROFESSIONAL
+            workEmailKeywords.any { pkg.contains(it) } ||
+                workChatKeywords.any { pkg.contains(it) } ||
+                socialProKeywords.any { pkg.contains(it) } -> ToneMode.PROFESSIONAL
             else -> defaultTone
+        }
+    }
+
+    /** Returns concise app-specific formatting rules for the LLM polisher. */
+    fun appWritingProfile(packageName: String?, smartPerAppEnabled: Boolean): String? {
+        if (!smartPerAppEnabled || packageName.isNullOrBlank()) return null
+        val pkg = packageName.lowercase(Locale.US)
+        return when {
+            pkg.contains("whatsapp") || pkg.contains("telegram") ||
+                pkg.contains("signal") || pkg.contains("messenger") ||
+                pkg.contains("messaging") || pkg.contains("mms") || pkg.contains("sms") ->
+                "Messaging chat (WhatsApp/SMS): keep it natural, warm, and concise; avoid stiff email sign-offs or overly formal phrasing."
+            pkg.contains("instagram") || pkg.contains("snapchat") ||
+                pkg.contains("threads") || pkg.contains("twitter") ->
+                "Social/DM app: punchy, conversational, natural phrasing."
+            workEmailKeywords.any { pkg.contains(it) } ->
+                "Email app: clear paragraphs, polished grammar, proper capitalization and punctuation; break greeting/body/sign-off onto separate lines when spoken."
+            workChatKeywords.any { pkg.contains(it) } ->
+                "Team work chat (Slack/Teams): crisp, direct, scannable; format multi-item updates cleanly."
+            socialProKeywords.any { pkg.contains(it) } ->
+                "LinkedIn: articulate, engaging, professional tone with clean paragraph breaks."
+            docsKeywords.any { pkg.contains(it) } ->
+                "Notes/Docs app: clean structured prose; format spoken enumerations as clean bullet or numbered lists."
+            aiPromptKeywords.any { pkg.contains(it) } ->
+                "AI assistant prompt box: preserve exact technical intent, structure multi-part requests clearly, and keep domain terms verbatim."
+            else -> null
         }
     }
 
@@ -132,6 +179,10 @@ object AppToneResolver {
             pkg.contains("notion") -> "Notion"
             pkg.contains("docs") -> "Docs"
             pkg.contains("teams") -> "Teams"
+            pkg.contains("chatgpt") || pkg.contains("openai") -> "ChatGPT"
+            pkg.contains("claude") -> "Claude"
+            pkg.contains("gemini") -> "Gemini"
+            pkg.contains("perplexity") -> "Perplexity"
             pkg.contains("messaging") || pkg.contains("mms") || pkg.contains("sms") -> "Messages"
             else -> null
         }
@@ -150,6 +201,8 @@ data class DictationSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val bubbleMode: BubbleMode = BubbleMode.SMART_AUTO,
     val sttModel: SttModel = SttModel.TURBO,
+    val polishModel: PolishModel = PolishModel.SMART,
+    val adaptiveAccuracyFallback: Boolean = true,
     val smartPerAppTone: Boolean = true,
     val commandModeEnabled: Boolean = false
 ) {
@@ -160,16 +213,21 @@ data class DictationSettings(
         else -> languageCode.trim()
     }
 
+    /**
+     * Builds a concise style-steering prompt for Whisper (max 224 tokens per Groq docs).
+     * Uses natural example phrasing + dictionary vocabulary rather than meta-instructions
+     * so Whisper never echoes prompt words into short transcripts.
+     */
     fun buildWhisperPrompt(): String? {
         val parts = mutableListOf<String>()
         if (isHinglish) {
-            parts.add("Transcribe Hindi-English code-mixed speech naturally in Roman English letters (Hinglish), e.g., 'Main kal office aaunga.'")
+            parts.add("Haan yaar, main kal office aaunga. Let's meet at 4:00 PM to finalize the plan.")
         } else if (removeFillers) {
-            parts.add("Clear, properly punctuated speech with no filler words.")
+            parts.add("Hello, let's review the project updates today. Everything looks clear, right?")
         }
         val terms = personalDictionaryList()
         if (terms.isNotEmpty()) {
-            parts.add("Terms: ${terms.joinToString(", ")}")
+            parts.add(terms.joinToString(", "))
         }
         val combined = parts.joinToString(" ").trim()
         return combined.take(MAX_WHISPER_PROMPT_CHARS).ifBlank { null }
@@ -215,7 +273,8 @@ data class DictationSettings(
     }
 
     companion object {
-        private const val MAX_WHISPER_PROMPT_CHARS = 350
+        // Keep well under Whisper's 224-token prompt cap (~4 chars/token).
+        private const val MAX_WHISPER_PROMPT_CHARS = 500
 
         val supportedLanguages: List<Pair<String, String>> = listOf(
             "" to "Auto",

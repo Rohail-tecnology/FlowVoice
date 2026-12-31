@@ -7,6 +7,7 @@ import com.flowvoice.app.data.local.SecureKeyStore
 import com.flowvoice.app.data.remote.GroqSttClient
 import com.flowvoice.app.domain.model.BubbleMode
 import com.flowvoice.app.domain.model.DictationSettings
+import com.flowvoice.app.domain.model.PolishModel
 import com.flowvoice.app.domain.model.SttModel
 import com.flowvoice.app.domain.model.ThemeMode
 import com.flowvoice.app.domain.model.ToneMode
@@ -247,6 +248,8 @@ class DictationViewModel @Inject constructor(
     fun updateThemeMode(themeMode: ThemeMode) = updateSettings { it.copy(themeMode = themeMode) }
     fun updateBubbleMode(bubbleMode: BubbleMode) = updateSettings { it.copy(bubbleMode = bubbleMode) }
     fun updateSttModel(sttModel: SttModel) = updateSettings { it.copy(sttModel = sttModel) }
+    fun updatePolishModel(polishModel: PolishModel) = updateSettings { it.copy(polishModel = polishModel) }
+    fun updateAdaptiveAccuracyFallback(enabled: Boolean) = updateSettings { it.copy(adaptiveAccuracyFallback = enabled) }
     fun updateSmartPerAppTone(enabled: Boolean) = updateSettings { it.copy(smartPerAppTone = enabled) }
     fun updateCommandMode(enabled: Boolean) = updateSettings { it.copy(commandModeEnabled = enabled) }
 

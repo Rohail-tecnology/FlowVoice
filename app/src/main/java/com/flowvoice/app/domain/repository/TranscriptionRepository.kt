@@ -11,7 +11,8 @@ interface TranscriptionRepository {
     suspend fun transcribeAndSave(
         audioFile: File,
         settings: DictationSettings,
-        activePackage: String? = null
+        activePackage: String? = null,
+        textBeforeCursor: String? = null
     ): Result<Transcript>
 
     suspend fun executeVoiceCommand(

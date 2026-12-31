@@ -7,6 +7,7 @@ import android.util.Base64
 import com.flowvoice.app.BuildConfig
 import com.flowvoice.app.domain.model.BubbleMode
 import com.flowvoice.app.domain.model.DictationSettings
+import com.flowvoice.app.domain.model.PolishModel
 import com.flowvoice.app.domain.model.SttModel
 import com.flowvoice.app.domain.model.ThemeMode
 import com.flowvoice.app.domain.model.ToneMode
@@ -79,6 +80,8 @@ class SecureKeyStore @Inject constructor(
         themeMode = ThemeMode.fromStorageKey(prefs.getString(KEY_THEME_MODE, null)),
         bubbleMode = BubbleMode.fromStorageKey(prefs.getString(KEY_BUBBLE_MODE, null)),
         sttModel = SttModel.fromId(prefs.getString(KEY_STT_MODEL, null)),
+        polishModel = PolishModel.fromId(prefs.getString(KEY_POLISH_MODEL, null)),
+        adaptiveAccuracyFallback = prefs.getBoolean(KEY_ADAPTIVE_FALLBACK, true),
         smartPerAppTone = prefs.getBoolean(KEY_SMART_PER_APP, true),
         commandModeEnabled = prefs.getBoolean(KEY_COMMAND_MODE, false)
     )
@@ -94,6 +97,8 @@ class SecureKeyStore @Inject constructor(
             .putString(KEY_THEME_MODE, settings.themeMode.storageKey)
             .putString(KEY_BUBBLE_MODE, settings.bubbleMode.storageKey)
             .putString(KEY_STT_MODEL, settings.sttModel.modelId)
+            .putString(KEY_POLISH_MODEL, settings.polishModel.modelId)
+            .putBoolean(KEY_ADAPTIVE_FALLBACK, settings.adaptiveAccuracyFallback)
             .putBoolean(KEY_SMART_PER_APP, settings.smartPerAppTone)
             .putBoolean(KEY_COMMAND_MODE, settings.commandModeEnabled)
             .apply()
@@ -137,6 +142,8 @@ class SecureKeyStore @Inject constructor(
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_BUBBLE_MODE = "bubble_mode"
         const val KEY_STT_MODEL = "stt_model"
+        const val KEY_POLISH_MODEL = "polish_model"
+        const val KEY_ADAPTIVE_FALLBACK = "adaptive_accuracy_fallback"
         const val KEY_SMART_PER_APP = "smart_per_app_tone"
         const val KEY_COMMAND_MODE = "command_mode"
     }

@@ -6,6 +6,7 @@ import com.flowvoice.app.data.local.TranscriptEntity
 import com.flowvoice.app.data.local.toDomain
 import com.flowvoice.app.data.remote.GroqSttClient
 import com.flowvoice.app.data.remote.GroqTextCleanupClient
+import com.flowvoice.app.data.remote.PolishContext
 import com.flowvoice.app.domain.model.AppToneResolver
 import com.flowvoice.app.domain.model.DictationSettings
 import com.flowvoice.app.domain.model.ToneMode
@@ -33,7 +34,8 @@ class DefaultTranscriptionRepository @Inject constructor(
     override suspend fun transcribeAndSave(
         audioFile: File,
         settings: DictationSettings,
-        activePackage: String?
+        activePackage: String?,
+        textBeforeCursor: String?
     ): Result<Transcript> = withContext(Dispatchers.IO) {
         val apiKey = secureKeyStore.getApiKey()
             ?: return@withContext Result.failure(
@@ -60,13 +62,23 @@ class DefaultTranscriptionRepository @Inject constructor(
             defaultTone = settings.toneMode,
             smartPerAppEnabled = settings.smartPerAppTone
         )
+        val appProfile = AppToneResolver.appWritingProfile(
+            packageName = activePackage,
+            smartPerAppEnabled = settings.smartPerAppTone
+        )
 
         val polished = groqTextCleanupClient.polish(
             rawTranscript = response.text,
             apiKey = apiKey,
-            toneMode = effectiveTone,
-            isHinglish = settings.isHinglish,
-            customPrompt = settings.customPrompt
+            context = PolishContext(
+                toneMode = effectiveTone,
+                polishModel = settings.polishModel,
+                isHinglish = settings.isHinglish,
+                customPrompt = settings.customPrompt,
+                appProfile = appProfile,
+                vocabulary = settings.personalDictionaryList(),
+                textBeforeCursor = textBeforeCursor
+            )
         )
 
         val finalText = settings.applySnippets(polished)
@@ -108,7 +120,12 @@ class DefaultTranscriptionRepository @Inject constructor(
             return@withContext Result.failure(IllegalStateException("No command heard."))
         }
 
-        val edited = groqTextCleanupClient.runCommand(existingText, response.text, apiKey)
+        val edited = groqTextCleanupClient.runCommand(
+            existingText = existingText,
+            spokenInstruction = response.text,
+            apiKey = apiKey,
+            polishModel = settings.polishModel
+        )
         val finalText = settings.applySnippets(edited)
         transcriptDao.insert(
             TranscriptEntity(
@@ -134,9 +151,13 @@ class DefaultTranscriptionRepository @Inject constructor(
         val polished = groqTextCleanupClient.polish(
             rawTranscript = transcript.text,
             apiKey = apiKey,
-            toneMode = toneMode,
-            isHinglish = settings.isHinglish,
-            customPrompt = settings.customPrompt
+            context = PolishContext(
+                toneMode = toneMode,
+                polishModel = settings.polishModel,
+                isHinglish = settings.isHinglish,
+                customPrompt = settings.customPrompt,
+                vocabulary = settings.personalDictionaryList()
+            )
         )
         val finalText = settings.applySnippets(polished)
         transcriptDao.updateText(transcript.id, finalText, toneMode.label)
