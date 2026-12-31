@@ -249,4 +249,37 @@ class FlowVoiceCoreTest {
         assertEquals("Thank you for watching", SttHallucinationGuard.scrubStandalone("Thank you for watching"))
         assertEquals("Meet me at 5pm 的.", SttHallucinationGuard.scrubStandalone("Meet me at 5pm 的."))
     }
+
+    @Test
+    fun englishAndHinglish_blockLeakedHindiUrduAndDetectMisfires() {
+        // English-only blocks leaked Hindi/Devanagari and Urdu background music.
+        assertTrue(SttHallucinationGuard.hasUnexpectedScript("यह बहुत बुरा है", setOf("en")))
+        assertTrue(SttHallucinationGuard.hasUnexpectedScript("میں کل آؤں گا", setOf("en")))
+        assertEquals("", SttHallucinationGuard.scrubStandalone("यह बहुत बुरा है", setOf("en")))
+        assertEquals("Check the login screen.", SttHallucinationGuard.scrubStandalone("Check the login screen.", setOf("en")))
+
+        // Hinglish and Hindi preserve Devanagari/Urdu for smart retry & LLM transliteration.
+        assertFalse(SttHallucinationGuard.hasUnexpectedScript("यह बहुत बुरा है", setOf("hinglish")))
+        assertFalse(SttHallucinationGuard.hasUnexpectedScript("میں کل آؤں گا", setOf("hinglish")))
+        assertFalse(SttHallucinationGuard.hasUnexpectedScript("यह बहुत बुरा है", setOf("hi")))
+        assertTrue(SttHallucinationGuard.hasDevanagariScript("यह बहुत बुरा है"))
+        assertTrue(SttHallucinationGuard.hasUrduOrArabicScript("میں کل آؤں گا"))
+
+        // Detect misfired languages in Hinglish mode.
+        assertTrue(SttHallucinationGuard.isMisfiredLanguageForHinglish("urdu"))
+        assertTrue(SttHallucinationGuard.isMisfiredLanguageForHinglish("ur"))
+        assertTrue(SttHallucinationGuard.isMisfiredLanguageForHinglish("punjabi"))
+        assertTrue(SttHallucinationGuard.isMisfiredLanguageForHinglish("chinese"))
+        assertFalse(SttHallucinationGuard.isMisfiredLanguageForHinglish("english"))
+        assertFalse(SttHallucinationGuard.isMisfiredLanguageForHinglish("hindi"))
+        assertFalse(SttHallucinationGuard.isMisfiredLanguageForHinglish("en"))
+        assertFalse(SttHallucinationGuard.isMisfiredLanguageForHinglish("hi"))
+        assertFalse(SttHallucinationGuard.isMisfiredLanguageForHinglish(null))
+
+        // Language prompt hints are explicit for English, Hindi, and Auto.
+        assertTrue(DictationSettings(languageCode = "en").languagePromptHint()?.contains("ONLY clean English") == true)
+        assertTrue(DictationSettings(languageCode = "hi").languagePromptHint()?.contains("Devanagari") == true)
+        assertTrue(DictationSettings(languageCode = "").languagePromptHint()?.contains("never translate") == true)
+        assertNull(DictationSettings(languageCode = "hinglish").languagePromptHint())
+    }
 }

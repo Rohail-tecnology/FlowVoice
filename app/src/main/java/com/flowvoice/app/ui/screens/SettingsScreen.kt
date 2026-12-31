@@ -426,8 +426,10 @@ fun SettingsScreen(
                 }
                 Text(
                     text = when {
-                        settings.isHinglish -> "Mixed Hindi-English written naturally in Roman letters."
-                        selectedCodes.isEmpty() -> "Auto-detects spoken language smoothly."
+                        settings.isHinglish -> "Mixed Hindi + English in Roman letters (also keeps pure English clean). Pick English for strict English-only."
+                        selectedCodes.isEmpty() -> "Auto-detects spoken language. With Hindi background music, pick English or Hinglish to lock the script."
+                        selectedCodes.size == 1 && selectedCodes.first() == "en" -> "Strictly English only — blocks Hindi/Urdu background music and keeps Latin script."
+                        selectedCodes.size == 1 && selectedCodes.first() == "hi" -> "Hindi in Devanagari script (blocks accidental Urdu script)."
                         selectedCodes.size == 1 -> {
                             val label = DictationSettings.supportedLanguages
                                 .firstOrNull { it.first == selectedCodes.first() }?.second ?: selectedCodes.first()

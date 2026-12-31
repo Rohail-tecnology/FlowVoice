@@ -362,11 +362,26 @@ data class DictationSettings(
 
     fun languagePromptHint(): String? {
         val codes = selectedLanguageCodes()
-        if (codes.size <= 1 || isHinglish) return null
+        if (isHinglish) return null
+        if (codes.isEmpty()) {
+            return "Preserve the speaker's actual spoken language accurately — never translate English to Hindi or Hindi to English. Drop stray background-music lyrics in another language. If Hindi is mistakenly written in Urdu/Arabic script, write it cleanly in Devanagari."
+        }
+        if (codes.size == 1) {
+            return when (codes.first()) {
+                "en" ->
+                    "Output ONLY clean English in Latin script. Never output Hindi, Devanagari, or Urdu words or translations. Drop any stray non-English background-music lyrics."
+                "hi" ->
+                    "Output natural Hindi in Devanagari script (never Urdu or Arabic script). Keep English brand names, app names, and technical terms accurately spelled."
+                else -> {
+                    val name = supportedLanguages.firstOrNull { it.first == codes.first() }?.second ?: codes.first()
+                    "Output strictly in $name. Never switch to Hindi, Devanagari, or Urdu; drop stray background-music lyrics in another language."
+                }
+            }
+        }
         val names = codes.map { code ->
             supportedLanguages.firstOrNull { it.first == code }?.second ?: code
         }
-        return "Preserve spoken language (${names.joinToString(" / ")}) accurately without translating."
+        return "Preserve spoken language (${names.joinToString(" / ")}) accurately without translating; drop stray background-music lyrics in other languages."
     }
 
     /**

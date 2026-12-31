@@ -116,21 +116,49 @@ class GroqSttClient @Inject constructor(
             val primary = executeTranscription(audioFile, trimmedKey, settings, settings.sttModel)
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 
-            val shouldFallback = settings.adaptiveAccuracyFallback &&
-                settings.sttModel == SttModel.TURBO &&
-                elapsedMs < MAX_FALLBACK_BUDGET_MS &&
-                (primary.text.isBlank() || (primary.avgLogProb != null && primary.avgLogProb < LOW_CONFIDENCE_LOGPROB))
+            val primaryHasUrdu = SttHallucinationGuard.hasUrduOrArabicScript(primary.text)
+            val primaryWrongLang = settings.isHinglish &&
+                SttHallucinationGuard.isMisfiredLanguageForHinglish(primary.language)
+            val primaryHasDevanagari = SttHallucinationGuard.hasDevanagariScript(primary.text)
+            val lowConfThreshold = if (settings.isHinglish) HINGLISH_LOW_CONFIDENCE_LOGPROB else LOW_CONFIDENCE_LOGPROB
 
-            if (!shouldFallback) {
+            val forceHindiRetry = (settings.isHinglish && (primaryHasUrdu || primaryWrongLang)) ||
+                (settings.selectedLanguageCodes() == setOf("hi") && primaryHasUrdu)
+
+            val shouldTurboFallback = settings.adaptiveAccuracyFallback &&
+                settings.sttModel == SttModel.TURBO && (
+                    primary.text.isBlank() ||
+                        (primary.avgLogProb != null && primary.avgLogProb < lowConfThreshold) ||
+                        (settings.isHinglish && primaryHasDevanagari)
+                    )
+
+            if (elapsedMs >= MAX_FALLBACK_BUDGET_MS || (!forceHindiRetry && !shouldTurboFallback)) {
                 return@runCatching primary
             }
 
+            // Force language="hi" only when auto-detect misfired to Urdu or another non-en/hi language.
+            val retryLanguageOverride = if (forceHindiRetry) "hi" else null
             val upgraded = runCatching {
-                executeTranscription(audioFile, trimmedKey, settings, SttModel.ACCURATE)
+                executeTranscription(
+                    audioFile = audioFile,
+                    apiKey = trimmedKey,
+                    settings = settings,
+                    model = SttModel.ACCURATE,
+                    languageOverride = retryLanguageOverride
+                )
             }.getOrNull() ?: return@runCatching primary
+
+            val upgradedHasUrdu = SttHallucinationGuard.hasUrduOrArabicScript(upgraded.text)
+            val upgradedWrongLang = settings.isHinglish &&
+                SttHallucinationGuard.isMisfiredLanguageForHinglish(upgraded.language)
+            val upgradedHasDevanagari = SttHallucinationGuard.hasDevanagariScript(upgraded.text)
+            val latinOnly = SttHallucinationGuard.isLatinOnlySelection(settings.selectedLanguageCodes())
 
             val upgradedBetter = upgraded.text.isNotBlank() && (
                 primary.text.isBlank() ||
+                    (primaryHasUrdu && !upgradedHasUrdu) ||
+                    (primaryWrongLang && !upgradedWrongLang) ||
+                    (primaryHasDevanagari && !upgradedHasDevanagari && (settings.isHinglish || latinOnly)) ||
                     (upgraded.avgLogProb ?: -10.0) > (primary.avgLogProb ?: -10.0) + 0.05
                 )
 
@@ -142,7 +170,8 @@ class GroqSttClient @Inject constructor(
         audioFile: File,
         apiKey: String,
         settings: DictationSettings,
-        model: SttModel
+        model: SttModel,
+        languageOverride: String? = null
     ): SttResponse {
         val bodyBuilder = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
@@ -150,7 +179,8 @@ class GroqSttClient @Inject constructor(
             .addFormDataPart("response_format", "verbose_json")
             .addFormDataPart("temperature", "0")
 
-        settings.whisperLanguageCode()?.let { language ->
+        val effectiveLanguage = languageOverride ?: settings.whisperLanguageCode()
+        effectiveLanguage?.let { language ->
             bodyBuilder.addFormDataPart("language", language)
         }
 
@@ -323,6 +353,7 @@ class GroqSttClient @Inject constructor(
         const val MAX_FALLBACK_BUDGET_MS = 18_000L
 
         const val LOW_CONFIDENCE_LOGPROB = -0.80
+        const val HINGLISH_LOW_CONFIDENCE_LOGPROB = -0.55
         // Balanced thresholds block background-music hallucinations while sparing noisy fan/traffic speech.
         const val NO_SPEECH_DROP_THRESHOLD = 0.72
         const val SILENT_LOGPROB_THRESHOLD = -0.80
@@ -338,14 +369,23 @@ class GroqSttClient @Inject constructor(
 
 /**
  * Pure-Kotlin Whisper hallucination guard blocking background-music watermarks, music/noise
- * tags, and unexpected CJK/Kana/Hangul/Cyrillic/Thai hallucinations when the user has not
- * selected those languages. Always preserves Latin, Devanagari, and Urdu script (for Hindi/Hinglish).
+ * tags, and unexpected scripts:
+ * - Always blocks CJK/Kana/Hangul/Cyrillic/Thai when the user has not selected those languages.
+ * - When the user selected ONLY Latin-script languages (`en`, `es`, `fr`, `de`), also blocks
+ *   Devanagari, Urdu/Arabic, and other Indic scripts leaked from background music.
+ * - When `Auto`, `hi`, or `hinglish` is selected, preserves Devanagari/Urdu so Hindi/Hinglish
+ *   speech reaches the smart retry and LLM transliteration pipeline intact.
  */
 internal object SttHallucinationGuard {
     private val UNICODE_EDGE_PUNCT_REGEX = Regex("^[^\\p{L}\\p{M}\\p{N}]+|[^\\p{L}\\p{M}\\p{N}]+$")
     private val MUSIC_BRACKET_REGEX = Regex("^\\s*(?:[\\[(（](?:music|singing|applause|laughter|silence|blank_audio|instrumental|audio|noise)[\\])）]|♪+|♫+|🎵+|🎶+)+\\s*$", RegexOption.IGNORE_CASE)
     private val INLINE_MUSIC_SYMBOL_REGEX = Regex("[♪♫🎵🎶]+|[\\[(（](?:music|singing|applause|laughter|silence|blank_audio|instrumental|audio|noise)[\\])）]", RegexOption.IGNORE_CASE)
     private val UNEXPECTED_SCRIPT_REGEX = Regex("[\\u4E00-\\u9FFF\\u3400-\\u4DBF\\u3040-\\u30FF\\uAC00-\\uD7AF\\u1100-\\u11FF\\u0400-\\u04FF\\u0E00-\\u0E7F]")
+    private val LATIN_ONLY_UNEXPECTED_INDIC_URDU_REGEX = Regex("[\\u0600-\\u06FF\\u0900-\\u0DFF]")
+    private val DEVANAGARI_REGEX = Regex("[\\u0900-\\u097F]")
+    private val URDU_ARABIC_REGEX = Regex("[\\u0600-\\u06FF]")
+    private val LATIN_ONLY_CODES = setOf("en", "es", "fr", "de")
+    private val VALID_HINGLISH_DETECTED_LANGS = setOf("english", "en", "hindi", "hi")
 
     private val KNOWN_HALLUCINATIONS = setOf(
         "thank you for watching",
@@ -412,15 +452,41 @@ internal object SttHallucinationGuard {
     fun stripInlineMusicSymbols(text: String): String =
         INLINE_MUSIC_SYMBOL_REGEX.replace(text, "").replace(Regex("\\s{2,}"), " ").trim()
 
+    fun isLatinOnlySelection(allowedLanguageCodes: Set<String>): Boolean =
+        allowedLanguageCodes.isNotEmpty() && allowedLanguageCodes.all { it in LATIN_ONLY_CODES }
+
+    fun hasDevanagariScript(text: String): Boolean =
+        text.isNotEmpty() && DEVANAGARI_REGEX.containsMatchIn(text)
+
+    fun hasUrduOrArabicScript(text: String): Boolean =
+        text.isNotEmpty() && URDU_ARABIC_REGEX.containsMatchIn(text)
+
+    fun hasDevanagariOrUrduScript(text: String): Boolean =
+        hasDevanagariScript(text) || hasUrduOrArabicScript(text)
+
+    fun isMisfiredLanguageForHinglish(detectedLanguage: String?): Boolean {
+        val norm = detectedLanguage?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return false
+        return norm !in VALID_HINGLISH_DETECTED_LANGS
+    }
+
     fun hasUnexpectedScript(text: String, allowedLanguageCodes: Set<String>): Boolean {
         if (text.isBlank()) return false
+        val letterCount = text.count { it.isLetter() }.coerceAtLeast(1)
+
+        if (isLatinOnlySelection(allowedLanguageCodes)) {
+            val nonLatinCount = UNEXPECTED_SCRIPT_REGEX.findAll(text).count() +
+                LATIN_ONLY_UNEXPECTED_INDIC_URDU_REGEX.findAll(text).count()
+            if (nonLatinCount == 0) return false
+            val ratio = nonLatinCount.toDouble() / letterCount.toDouble()
+            return ratio >= 0.45 || (nonLatinCount >= 3 && ratio >= 0.30)
+        }
+
         val allowNonLatinForeign = allowedLanguageCodes.any {
             it in setOf("zh", "ja", "ko", "ru", "th")
         }
         if (allowNonLatinForeign) return false
         val unexpectedCount = UNEXPECTED_SCRIPT_REGEX.findAll(text).count()
         if (unexpectedCount == 0) return false
-        val letterCount = text.count { it.isLetter() }.coerceAtLeast(1)
         val ratio = unexpectedCount.toDouble() / letterCount.toDouble()
         // Require dominance so a stray char inside a real sentence never erases the whole clip.
         return ratio >= 0.55 || (unexpectedCount >= 3 && ratio >= 0.35)
