@@ -528,7 +528,7 @@ fun SettingsScreen(
                 modifier = Modifier.size(15.dp).padding(top = 1.dp)
             )
             Text(
-                text = "FlowVoice blocks password, PIN, OTP, and password-manager fields, never logs keystrokes, deletes audio right after transcription, and calls Groq directly over HTTPS with your own encrypted key. When polishing in another app, up to 160 chars before the cursor may be sent for seamless continuation.",
+                text = "FlowVoice blocks password, PIN, OTP, and password-manager fields, never logs keystrokes, deletes audio right after transcription, and calls Groq directly over HTTPS with your own encrypted key. When continuing mid-sentence in another app, up to 80 chars before the cursor may be sent.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

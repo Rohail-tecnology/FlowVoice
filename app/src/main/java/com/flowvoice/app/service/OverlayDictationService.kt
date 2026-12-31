@@ -1005,6 +1005,11 @@ class OverlayDictationService : Service() {
             m.contains("too short") -> "Too short"
             m.contains("api key") || m.contains("unauthorized") -> "Bad key"
             m.contains("rate limit") -> "Rate limit"
+            m.contains("timed out") -> "Timeout"
+            m.contains("network") || m.contains("unable to resolve") -> "Offline"
+            m.contains("unavailable") || m.contains("http 5") -> "Server err"
+            m.contains("truncated") -> "Too long"
+            m.contains("empty response") || m.contains("unexpected response") -> "Empty STT"
             m.contains("too large") || m.contains("too long") -> "Too large"
             m.contains("in use") || m.contains("busy") -> "Mic busy"
             m.contains("unavailable") || m.contains("initialize") -> "Mic error"
@@ -1134,7 +1139,7 @@ class OverlayDictationService : Service() {
 
         resetJob?.cancel()
         resetJob = scope.launch {
-            delay(FEEDBACK_HOLD_MS)
+            delay(if (isSuccess) FEEDBACK_HOLD_MS else FEEDBACK_ERROR_HOLD_MS)
             isShowingFeedback = false
             if (pillState == PillState.IDLE) {
                 collapseToOrb()
@@ -1679,6 +1684,7 @@ class OverlayDictationService : Service() {
         private const val SNAP_DURATION_MS = 250L
         private const val KEYBOARD_SHIFT_MS = 180L
         private const val FEEDBACK_HOLD_MS = 1_450L
+        private const val FEEDBACK_ERROR_HOLD_MS = 2_400L
 
         private const val ORB_SIZE_DP = 46
         private const val PILL_HEIGHT_DP = 44

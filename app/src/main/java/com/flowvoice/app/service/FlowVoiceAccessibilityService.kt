@@ -288,10 +288,33 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
                 else -> minOf(rawStart, rawEnd).coerceIn(0, real.length)
             }
             val before = real.substring(0, endIdx).trimEnd()
-            before.takeLast(maxChars).takeIf { it.isNotBlank() }
+            if (before.isEmpty()) return null
+
+            // Do not send prior completed sentences into <before_cursor> — prevents LLM echoing.
+            val lastChar = before.last()
+            if (lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == '\n') {
+                return null
+            }
+
+            val clauseStart = lastSentenceBoundaryIndex(before)
+            val clause = before.substring(clauseStart).trimStart()
+            clause.takeLast(minOf(maxChars, MAX_CLAUSE_CONTEXT_CHARS)).takeIf { it.isNotBlank() }
         } finally {
             node.recycleCompat()
         }
+    }
+
+    private fun lastSentenceBoundaryIndex(text: String): Int {
+        var idx = 0
+        for (i in text.indices) {
+            val c = text[i]
+            if (c == '\n') {
+                idx = i + 1
+            } else if ((c == '.' || c == '!' || c == '?') && i + 1 < text.length && text[i + 1].isWhitespace()) {
+                idx = i + 1
+            }
+        }
+        return idx
     }
 
     private fun writeText(
@@ -419,6 +442,7 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val CLIPBOARD_RESTORE_DELAY_MS = 800L
+        private const val MAX_CLAUSE_CONTEXT_CHARS = 80
         private const val MAX_COMMAND_READ_CHARS = 12_000
         private const val COMPAT_HINT_TEXT_KEY =
             "androidx.view.accessibility.AccessibilityNodeInfoCompat.HINT_TEXT_KEY"
@@ -464,7 +488,8 @@ class FlowVoiceAccessibilityService : AccessibilityService() {
         fun readFocusedText(maxChars: Int = MAX_COMMAND_READ_CHARS): String? =
             instance?.readEditableText(maxChars)
 
-        fun readCursorContext(maxChars: Int = 160): String? = instance?.readBeforeCursor(maxChars)
+        fun readCursorContext(maxChars: Int = MAX_CLAUSE_CONTEXT_CHARS): String? =
+            instance?.readBeforeCursor(maxChars)
 
         fun insertOrCopy(
             context: Context,

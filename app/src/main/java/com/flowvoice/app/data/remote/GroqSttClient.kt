@@ -70,7 +70,7 @@ internal fun JSONObject.optNonNullString(key: String): String =
  * - Uses `verbose_json` segment metadata conservatively to scrub true silent hallucinations and
  *   repetition loops without ever dropping quiet or accented speech.
  * - Adaptive Accuracy Fallback: when on `whisper-large-v3-turbo` and confidence is low
- *   (`avg_logprob < -0.85`) or output scrubbed blank, retries once on `whisper-large-v3`
+ *   (`avg_logprob < -0.60`) or output scrubbed blank, retries once on `whisper-large-v3`
  *   (10.3% WER) and picks the higher-confidence result.
  */
 @Singleton
@@ -185,6 +185,9 @@ class GroqSttClient @Inject constructor(
                 }
             } catch (nonRetryable: NonRetryableHttpException) {
                 throw nonRetryable
+            } catch (_: java.net.SocketTimeoutException) {
+                lastError = IOException("Request timed out.")
+                if (attempt >= MAX_RETRIES) throw lastError!!
             } catch (io: IOException) {
                 lastError = io
                 if (attempt >= MAX_RETRIES) throw io
@@ -299,7 +302,7 @@ class GroqSttClient @Inject constructor(
         const val MAX_RETRIES = 1
         const val RETRY_DELAY_MS = 350L
 
-        const val LOW_CONFIDENCE_LOGPROB = -0.85
+        const val LOW_CONFIDENCE_LOGPROB = -0.60
         const val NO_SPEECH_DROP_THRESHOLD = 0.85
         const val SILENT_LOGPROB_THRESHOLD = -0.90
         const val ARTIFACT_NO_SPEECH_THRESHOLD = 0.45
