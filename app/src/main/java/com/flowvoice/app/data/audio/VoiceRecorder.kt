@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -208,7 +209,9 @@ class VoiceRecorder @Inject constructor(
         }
         if (samples == 0) return 0f
         val rms = sqrt(sum / samples)
-        return (rms / 7500.0).toFloat().coerceIn(0f, 1f)
+        // VOICE_RECOGNITION disables AGC, so boost conversational speech perceptually while keeping quiet rooms flat.
+        val normalized = ((rms - 160.0) / 2600.0).coerceIn(0.0, 1.0)
+        return normalized.pow(0.6).toFloat().coerceIn(0f, 1f)
     }
 
     private fun patchWavHeader(file: File, totalAudioBytes: Long) {

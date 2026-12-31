@@ -15,14 +15,14 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Matrix
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.PixelFormat
 import android.graphics.RectF
-import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.os.Build
 import android.os.IBinder
@@ -36,6 +36,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
@@ -74,12 +75,14 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * Alive, liquid-obsidian Dynamic-Island voice pill with:
- * - Sculpted glass body gradient + top specular optical rim + unclipped feathered aurora bloom
- * - Real voice-reactive crimson/amber glow halo & 7-bar silky glowing waveform
- * - Sweeping pearl-shimmer rim while polishing/editing
+ * Crisp Dynamic-Island style floating voice pill inspired by Wispr Flow & ChatGPT Voice:
+ * - ZERO fake neon halo cutouts or stepped rectangle bands — uses native Android hardware
+ *   elevation shadow via [ViewOutlineProvider] for pixel-perfect edges on every OEM
+ * - Ultra-clean matte carbon capsule (#FA101013) with a single razor-thin hairline border
+ * - Instant visual & haptic response on tap (no blank pause waiting for mic init)
+ * - Lively 9-bar expressive waveform (auto-boosted perceptual curve + organic ripple)
+ * - Rotating SweepGradient specular rim while Polishing / Editing
  * - Self-drawing animated emerald checkmark on insert/copy
- * - Tactile press squash & overshoot magnetic edge-snap physics
  * - Full keyboard dodge via [FlowVoiceAccessibilityService.keyboardTopPx] & 0% CPU when hidden
  */
 @AndroidEntryPoint
@@ -93,11 +96,12 @@ class OverlayDictationService : Service() {
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     private lateinit var windowManager: WindowManager
-    private var pillShell: GlowPillLayout? = null
-    private var pillContent: LinearLayout? = null
+    private var pillShell: FrameLayout? = null
+    private var pillBody: CapsuleSurfaceView? = null
     private var pillParams: WindowManager.LayoutParams? = null
-    private var brandMark: BreathingBrandMarkView? = null
-    private var waveformView: LiveWaveformView? = null
+    private var brandMark: AnimatedBrandMarkView? = null
+    private var liveDot: LiveRecordDotView? = null
+    private var waveformView: DynamicWaveView? = null
     private var resultGlyph: ResultGlyphView? = null
     private var statusText: TextView? = null
 
@@ -125,7 +129,7 @@ class OverlayDictationService : Service() {
 
     private enum class PillState { IDLE, RECORDING, TRANSCRIBING }
 
-    private enum class GlowMode { IDLE, RECORDING, COMMAND, POLISHING, SUCCESS, ERROR }
+    private enum class CapsuleMode { IDLE, RECORDING, COMMAND, POLISHING, SUCCESS, ERROR }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -190,9 +194,10 @@ class OverlayDictationService : Service() {
         longPressJob?.cancel()
         cancelAnimators()
 
-        brandMark?.setActive(false)
-        waveformView?.setMode(LiveWaveformView.Mode.OFF)
-        pillShell?.stopAnimationLoop()
+        brandMark?.setRunning(false)
+        liveDot?.setRunning(false)
+        waveformView?.setMode(DynamicWaveView.Mode.OFF)
+        pillBody?.setAnimated(false)
         voiceRecorder.cancel()
         scope.cancel()
 
@@ -201,7 +206,7 @@ class OverlayDictationService : Service() {
             runCatching { windowManager.removeView(it) }
         }
         pillShell = null
-        pillContent = null
+        pillBody = null
         pillParams = null
         removeDismissTarget()
         _isRunning.value = false
@@ -303,30 +308,30 @@ class OverlayDictationService : Service() {
                 safeUpdateLayout(view, params)
                 view.alpha = 0f
                 view.scaleX = 0.72f
-                view.scaleY = 0.80f
+                view.scaleY = 0.78f
                 view.visibility = View.VISIBLE
             }
-            view.setGlowActive(true)
-            brandMark?.setActive(pillState == PillState.IDLE && !isShowingFeedback)
+            brandMark?.setRunning(pillState == PillState.IDLE && !isShowingFeedback)
             view.animate()
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
                 .setDuration(240L)
-                .setInterpolator(OvershootInterpolator(1.1f))
+                .setInterpolator(OvershootInterpolator(1.2f))
                 .start()
         } else if (view.visibility == View.VISIBLE) {
             longPressJob?.cancel()
             view.animate()
                 .alpha(0f)
-                .scaleX(0.76f)
-                .scaleY(0.80f)
+                .scaleX(0.75f)
+                .scaleY(0.78f)
                 .setDuration(150L)
                 .withEndAction {
                     view.visibility = View.GONE
-                    view.setGlowActive(false)
-                    brandMark?.setActive(false)
-                    waveformView?.setMode(LiveWaveformView.Mode.OFF)
+                    brandMark?.setRunning(false)
+                    liveDot?.setRunning(false)
+                    waveformView?.setMode(DynamicWaveView.Mode.OFF)
+                    pillBody?.setAnimated(false)
                     removeDismissTarget()
                 }
                 .start()
@@ -384,9 +389,8 @@ class OverlayDictationService : Service() {
     }
 
     private fun buildFloatingPill(startVisible: Boolean) {
-        val glowPad = dp(GLOW_PAD_DP)
+        val shadowPad = dp(SHADOW_PAD_DP)
         val orbSize = dp(ORB_SIZE_DP)
-        val totalSize = orbSize + glowPad * 2
 
         val windowParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -396,24 +400,28 @@ class OverlayDictationService : Service() {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         )
-        applyDockedParams(windowParams, totalSize, lastKeyboardTop)
+        applyDockedParams(windowParams, orbSize + shadowPad * 2, lastKeyboardTop)
         pillParams = windowParams
 
-        val shell = GlowPillLayout(this, glowPad).apply {
+        // Thin transparent wrapper so native hardware shadow renders smoothly without clipping.
+        val shell = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            setPadding(glowPad, glowPad, glowPad, glowPad)
+            setPadding(shadowPad, shadowPad, shadowPad, shadowPad)
             visibility = if (startVisible) View.VISIBLE else View.GONE
             contentDescription = DESC_IDLE
-            setGlowActive(startVisible)
         }
 
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            minimumWidth = orbSize
-            minimumHeight = orbSize
-            setPadding(dp(11), dp(7), dp(11), dp(7))
+        // Single crisp capsule using real Android ViewOutlineProvider hardware shadow (zero bands/cutouts!).
+        val body = CapsuleSurfaceView(this).apply {
+            elevation = dp(7).toFloat()
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    val r = view.height / 2f
+                    outline.setRoundRect(0, 0, view.width, view.height, r)
+                }
+            }
+            clipToOutline = true
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -421,15 +429,36 @@ class OverlayDictationService : Service() {
             )
         }
 
-        val mark = BreathingBrandMarkView(this).apply {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumWidth = orbSize
+            minimumHeight = orbSize
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        }
+
+        val mark = AnimatedBrandMarkView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
-            setActive(startVisible)
+            setRunning(startVisible)
         }
         brandMark = mark
 
-        val waveform = LiveWaveformView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(20)).apply {
+        val dot = LiveRecordDotView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
                 marginEnd = dp(9)
+            }
+            visibility = View.GONE
+        }
+        liveDot = dot
+
+        val waveform = DynamicWaveView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(22)).apply {
+                marginEnd = dp(10)
             }
             visibility = View.GONE
         }
@@ -437,7 +466,7 @@ class OverlayDictationService : Service() {
 
         val glyph = ResultGlyphView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
-                marginEnd = dp(7)
+                marginEnd = dp(8)
             }
             visibility = View.GONE
         }
@@ -445,28 +474,34 @@ class OverlayDictationService : Service() {
 
         val label = TextView(this).apply {
             setTextColor(COLOR_WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             fontFeatureSettings = "tnum"
-            letterSpacing = 0.01f
             maxLines = 1
             visibility = View.GONE
         }
         statusText = label
 
         content.addView(mark)
+        content.addView(dot)
         content.addView(waveform)
         content.addView(glyph)
         content.addView(label)
-        shell.addView(content)
 
-        attachDragTapAndLongPress(shell, windowParams)
+        body.addView(content)
+        shell.addView(body)
+
+        attachDragTapAndLongPress(shell, body, windowParams)
         windowManager.addView(shell, windowParams)
         pillShell = shell
-        pillContent = content
+        pillBody = body
     }
 
-    private fun attachDragTapAndLongPress(shell: GlowPillLayout, params: WindowManager.LayoutParams) {
+    private fun attachDragTapAndLongPress(
+        shell: View,
+        body: View,
+        params: WindowManager.LayoutParams
+    ) {
         val touchSlopPx = dp(8)
         var startScreenX = 0
         var startScreenY = 0
@@ -483,7 +518,7 @@ class OverlayDictationService : Service() {
                     activePointerId = event.getPointerId(0)
 
                     val (screenW, _) = getScreenBounds()
-                    val viewW = if (shell.width > 0) shell.width else dp(ORB_SIZE_DP + GLOW_PAD_DP * 2)
+                    val viewW = if (shell.width > 0) shell.width else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
                     val currentScreenX = if (params.gravity and Gravity.END == Gravity.END) {
                         screenW - viewW - params.x
                     } else {
@@ -499,13 +534,12 @@ class OverlayDictationService : Service() {
                     isDragging = false
                     isOverDismiss = false
 
-                    // Tactile physical press-down squash
-                    shell.animate().cancel()
-                    shell.animate()
-                        .scaleX(0.90f)
-                        .scaleY(0.90f)
-                        .setDuration(90L)
-                        .setInterpolator(DecelerateInterpolator(1.8f))
+                    body.animate().cancel()
+                    body.animate()
+                        .scaleX(0.89f)
+                        .scaleY(0.89f)
+                        .setDuration(85L)
+                        .setInterpolator(DecelerateInterpolator(2f))
                         .start()
 
                     if (pillState == PillState.IDLE) {
@@ -515,7 +549,7 @@ class OverlayDictationService : Service() {
                             if (isActive && !moved && pillState == PillState.IDLE) {
                                 longPressed = true
                                 shell.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                springRestoreScale(shell)
+                                springScale(body, 1f)
                                 startDictation(commandMode = true)
                             }
                         }
@@ -532,20 +566,21 @@ class OverlayDictationService : Service() {
                         isDragging = true
                         longPressJob?.cancel()
                         params.gravity = Gravity.TOP or Gravity.START
-                        springRestoreScale(shell, target = 1.04f)
+                        springScale(body, 1.05f)
                         showDismissTarget()
                     }
                     if (moved) {
                         val (screenW, screenH) = getScreenBounds()
                         val insets = getSafeInsets()
-                        val viewW = if (shell.width > 0) shell.width else dp(ORB_SIZE_DP + GLOW_PAD_DP * 2)
-                        val viewH = if (shell.height > 0) shell.height else dp(ORB_SIZE_DP + GLOW_PAD_DP * 2)
+                        val pad = dp(SHADOW_PAD_DP)
+                        val viewW = if (shell.width > 0) shell.width else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
+                        val viewH = if (shell.height > 0) shell.height else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
 
                         val maxX = (screenW - viewW).coerceAtLeast(0)
-                        val minY = insets.top + dp(VERTICAL_MARGIN_DP) - dp(GLOW_PAD_DP)
+                        val minY = insets.top + dp(VERTICAL_MARGIN_DP) - pad
                         val bottomLimit = lastKeyboardTop?.let {
-                            it - viewH + dp(GLOW_PAD_DP) - dp(KEYBOARD_GAP_DP)
-                        } ?: (screenH - insets.bottom - viewH + dp(GLOW_PAD_DP) - dp(VERTICAL_MARGIN_DP))
+                            it - viewH + pad - dp(KEYBOARD_GAP_DP)
+                        } ?: (screenH - insets.bottom - viewH + pad - dp(VERTICAL_MARGIN_DP))
                         val maxY = bottomLimit.coerceAtLeast(minY)
 
                         params.x = (startScreenX + dx).coerceIn(0, maxX)
@@ -572,7 +607,7 @@ class OverlayDictationService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     longPressJob?.cancel()
                     activePointerId = MotionEvent.INVALID_POINTER_ID
-                    springRestoreScale(shell)
+                    springScale(body, 1f)
 
                     if (moved) {
                         isDragging = false
@@ -597,7 +632,7 @@ class OverlayDictationService : Service() {
         }
     }
 
-    private fun springRestoreScale(view: View, target: Float = 1f) {
+    private fun springScale(view: View, target: Float) {
         view.animate().cancel()
         view.animate()
             .scaleX(target)
@@ -607,29 +642,29 @@ class OverlayDictationService : Service() {
             .start()
     }
 
-    private fun playStatePop() {
-        val shell = pillShell ?: return
-        shell.animate().cancel()
-        shell.scaleX = 0.90f
-        shell.scaleY = 0.90f
-        shell.animate()
+    private fun playTransitionPop() {
+        val body = pillBody ?: return
+        body.animate().cancel()
+        body.scaleX = 0.88f
+        body.scaleY = 0.88f
+        body.animate()
             .scaleX(1f)
             .scaleY(1f)
-            .setDuration(250L)
-            .setInterpolator(OvershootInterpolator(1.35f))
+            .setDuration(260L)
+            .setInterpolator(OvershootInterpolator(1.4f))
             .start()
     }
 
     private fun snapToNearestEdge(view: View, params: WindowManager.LayoutParams) {
         val (screenW, screenH) = getScreenBounds()
         val insets = getSafeInsets()
-        val glowPad = dp(GLOW_PAD_DP)
-        val viewW = if (view.width > 0) view.width else dp(ORB_SIZE_DP + GLOW_PAD_DP * 2)
-        val viewH = if (view.height > 0) view.height else dp(ORB_SIZE_DP + GLOW_PAD_DP * 2)
+        val pad = dp(SHADOW_PAD_DP)
+        val viewW = if (view.width > 0) view.width else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
+        val viewH = if (view.height > 0) view.height else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
 
-        val minY = insets.top + dp(VERTICAL_MARGIN_DP) - glowPad
-        val fullMaxY = (screenH - insets.bottom - viewH + glowPad - dp(VERTICAL_MARGIN_DP)).coerceAtLeast(minY)
-        val activeMaxY = (lastKeyboardTop?.let { it - viewH + glowPad - dp(KEYBOARD_GAP_DP) } ?: fullMaxY)
+        val minY = insets.top + dp(VERTICAL_MARGIN_DP) - pad
+        val fullMaxY = (screenH - insets.bottom - viewH + pad - dp(VERTICAL_MARGIN_DP)).coerceAtLeast(minY)
+        val activeMaxY = (lastKeyboardTop?.let { it - viewH + pad - dp(KEYBOARD_GAP_DP) } ?: fullMaxY)
             .coerceIn(minY, fullMaxY)
         val clampedY = params.y.coerceIn(minY, activeMaxY)
 
@@ -645,13 +680,12 @@ class OverlayDictationService : Service() {
             .apply()
 
         val startX = params.x
-        // Window x = 0 places the visible pill cleanly `glowPad` (12dp) from the screen edge!
         val targetX = if (dockedLeft) 0 else (screenW - viewW).coerceAtLeast(0)
 
         snapAnimator?.cancel()
         snapAnimator = ValueAnimator.ofInt(startX, targetX).apply {
             duration = SNAP_DURATION_MS
-            interpolator = OvershootInterpolator(0.9f)
+            interpolator = OvershootInterpolator(0.95f)
             addUpdateListener { anim ->
                 params.x = anim.animatedValue as Int
                 params.y = clampedY
@@ -681,13 +715,13 @@ class OverlayDictationService : Service() {
     private fun computeDockedY(viewHeight: Int, kbTop: Int?): Int {
         val (_, screenH) = getScreenBounds()
         val insets = getSafeInsets()
-        val glowPad = dp(GLOW_PAD_DP)
-        val minY = insets.top + dp(VERTICAL_MARGIN_DP) - glowPad
-        val fullMaxY = (screenH - insets.bottom - viewHeight + glowPad - dp(VERTICAL_MARGIN_DP)).coerceAtLeast(minY)
+        val pad = dp(SHADOW_PAD_DP)
+        val minY = insets.top + dp(VERTICAL_MARGIN_DP) - pad
+        val fullMaxY = (screenH - insets.bottom - viewHeight + pad - dp(VERTICAL_MARGIN_DP)).coerceAtLeast(minY)
         val preferredY = (minY + ((fullMaxY - minY) * yFraction)).toInt().coerceIn(minY, fullMaxY)
         if (kbTop == null) return preferredY
 
-        val aboveKeyboardY = (kbTop - viewHeight + glowPad - dp(KEYBOARD_GAP_DP)).coerceAtLeast(minY)
+        val aboveKeyboardY = (kbTop - viewHeight + pad - dp(KEYBOARD_GAP_DP)).coerceAtLeast(minY)
         return minOf(preferredY, aboveKeyboardY)
     }
 
@@ -716,6 +750,13 @@ class OverlayDictationService : Service() {
         val target = DismissTargetView(this).apply {
             alpha = 0f
             translationY = dp(20).toFloat()
+            elevation = dp(8).toFloat()
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+            clipToOutline = true
         }
         runCatching {
             windowManager.addView(target, params)
@@ -724,7 +765,7 @@ class OverlayDictationService : Service() {
             target.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .setDuration(190L)
+                .setDuration(180L)
                 .setInterpolator(OvershootInterpolator(1.1f))
                 .start()
         }
@@ -777,28 +818,31 @@ class OverlayDictationService : Service() {
         isCommandRecording = commandMode && !existing.isNullOrBlank()
         commandExistingText = existing
 
+        val activePkg = FlowVoiceAccessibilityService.activePackageName.value
+        val settings = secureKeyStore.loadSettings()
+        val tone = AppToneResolver.resolveTone(activePkg, settings.toneMode, settings.smartPerAppTone)
+        val tag = if (isCommandRecording) "Cmd" else tone.label
+        val accent = if (isCommandRecording) COLOR_AMBER else COLOR_RED
+        val mode = if (isCommandRecording) CapsuleMode.COMMAND else CapsuleMode.RECORDING
+
+        // Instant visual feedback on tap — zero blank lag while mic hardware initializes!
+        pillState = PillState.RECORDING
+        showActivePill(
+            label = formatLiveLabel(0, tag),
+            mode = mode,
+            accentColor = accent,
+            waveMode = DynamicWaveView.Mode.RECORDING,
+            showRecordDot = true
+        )
+        pillShell?.contentDescription = "Recording ($tag). Tap to stop and insert."
+        playTransitionPop()
+
         voiceRecorder.start()
             .onSuccess {
-                pillState = PillState.RECORDING
-                val activePkg = FlowVoiceAccessibilityService.activePackageName.value
-                val settings = secureKeyStore.loadSettings()
-                val tone = AppToneResolver.resolveTone(activePkg, settings.toneMode, settings.smartPerAppTone)
-                val tag = if (isCommandRecording) "Cmd" else tone.label
-                val glowMode = if (isCommandRecording) GlowMode.COMMAND else GlowMode.RECORDING
-                val barCore = if (isCommandRecording) COLOR_AMBER else COLOR_RED
-                val barGlow = if (isCommandRecording) COLOR_GOLD else COLOR_CORAL
-                showWaveformPill(
-                    text = formatLiveLabel(0, tag),
-                    glowMode = glowMode,
-                    barCore = barCore,
-                    barAccent = barGlow,
-                    waveMode = LiveWaveformView.Mode.RECORDING
-                )
-                pillShell?.contentDescription = "Recording ($tag). Tap to stop and insert."
-                playStatePop()
                 startTimerAndAmplitude(tag)
             }
             .onFailure {
+                pillState = PillState.IDLE
                 isCommandRecording = false
                 commandExistingText = null
                 showFeedbackPill("Mic busy", isSuccess = false)
@@ -808,7 +852,8 @@ class OverlayDictationService : Service() {
     private fun stopAndInsert() {
         timerJob?.cancel()
         ampJob?.cancel()
-        pillShell?.setAmplitude(0f)
+        liveDot?.setRunning(false)
+        pillBody?.setAmplitude(0f)
 
         val audioFile = voiceRecorder.stop()
             .getOrElse {
@@ -826,15 +871,15 @@ class OverlayDictationService : Service() {
         commandExistingText = null
 
         val statusLabel = if (runningCommand) "Editing" else "Polishing"
-        showWaveformPill(
-            text = statusLabel,
-            glowMode = GlowMode.POLISHING,
-            barCore = COLOR_WHITE,
-            barAccent = COLOR_PEARL_WARM,
-            waveMode = LiveWaveformView.Mode.SHIMMER
+        showActivePill(
+            label = statusLabel,
+            mode = CapsuleMode.POLISHING,
+            accentColor = COLOR_WHITE,
+            waveMode = DynamicWaveView.Mode.THINKING,
+            showRecordDot = false
         )
         pillShell?.contentDescription = statusLabel
-        playStatePop()
+        playTransitionPop()
 
         val settings = secureKeyStore.loadSettings()
         val activePkg = FlowVoiceAccessibilityService.activePackageName.value
@@ -888,7 +933,7 @@ class OverlayDictationService : Service() {
             voiceRecorder.amplitude.collect { level ->
                 if (pillState == PillState.RECORDING) {
                     waveformView?.setAmplitude(level)
-                    pillShell?.setAmplitude(level)
+                    pillBody?.setAmplitude(level)
                 }
             }
         }
@@ -898,10 +943,10 @@ class OverlayDictationService : Service() {
         val timer = String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60)
         return SpannableStringBuilder(timer).apply {
             val start = length
-            append("  ")
+            append(" · ")
             append(tag)
             setSpan(
-                ForegroundColorSpan(COLOR_TEXT_DIM),
+                ForegroundColorSpan(COLOR_TEXT_MUTED),
                 start,
                 length,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -909,55 +954,81 @@ class OverlayDictationService : Service() {
         }
     }
 
-    private fun showWaveformPill(
-        text: CharSequence,
-        glowMode: GlowMode,
-        barCore: Int,
-        barAccent: Int,
-        waveMode: LiveWaveformView.Mode
+    private fun showActivePill(
+        label: CharSequence,
+        mode: CapsuleMode,
+        accentColor: Int,
+        waveMode: DynamicWaveView.Mode,
+        showRecordDot: Boolean
     ) {
-        pillShell?.setMode(glowMode)
-        pillContent?.apply {
+        pillBody?.apply {
+            setMode(mode)
+            setAnimated(true)
+        }
+        (pillBody?.getChildAt(0) as? LinearLayout)?.apply {
             minimumHeight = dp(PILL_HEIGHT_DP)
+            minimumWidth = 0
             setPadding(dp(15), dp(8), dp(16), dp(8))
         }
         brandMark?.apply {
-            setActive(false)
+            setRunning(false)
             visibility = View.GONE
         }
         resultGlyph?.visibility = View.GONE
+        liveDot?.apply {
+            visibility = if (showRecordDot) View.VISIBLE else View.GONE
+            setDotColor(accentColor)
+            setRunning(showRecordDot)
+        }
         waveformView?.apply {
             visibility = View.VISIBLE
-            setPalette(barCore, barAccent)
+            setBarColor(accentColor)
             setMode(waveMode)
         }
-        statusText?.text = text
-        statusText?.visibility = View.VISIBLE
+        statusText?.apply {
+            text = label
+            alpha = 0f
+            visibility = View.VISIBLE
+            animate().alpha(1f).setDuration(140L).start()
+        }
     }
 
     private fun showFeedbackPill(text: String, isSuccess: Boolean) {
         isShowingFeedback = true
-        waveformView?.setMode(LiveWaveformView.Mode.OFF)
-        waveformView?.visibility = View.GONE
+        liveDot?.apply {
+            setRunning(false)
+            visibility = View.GONE
+        }
+        waveformView?.apply {
+            setMode(DynamicWaveView.Mode.OFF)
+            visibility = View.GONE
+        }
         brandMark?.apply {
-            setActive(false)
+            setRunning(false)
             visibility = View.GONE
         }
 
-        pillShell?.setMode(if (isSuccess) GlowMode.SUCCESS else GlowMode.ERROR)
-        pillShell?.contentDescription = text
-        pillContent?.apply {
-            minimumHeight = dp(PILL_HEIGHT_DP)
-            setPadding(dp(13), dp(8), dp(16), dp(8))
+        pillBody?.apply {
+            setMode(if (isSuccess) CapsuleMode.SUCCESS else CapsuleMode.ERROR)
+            setAnimated(false)
         }
+        (pillBody?.getChildAt(0) as? LinearLayout)?.apply {
+            minimumHeight = dp(PILL_HEIGHT_DP)
+            setPadding(dp(13), dp(8), dp(17), dp(8))
+        }
+        pillShell?.contentDescription = text
 
         resultGlyph?.apply {
             visibility = View.VISIBLE
             play(isSuccess)
         }
-        statusText?.text = text
-        statusText?.visibility = View.VISIBLE
-        playStatePop()
+        statusText?.apply {
+            this.text = text
+            alpha = 0f
+            visibility = View.VISIBLE
+            animate().alpha(1f).setDuration(120L).start()
+        }
+        playTransitionPop()
 
         resetJob?.cancel()
         resetJob = scope.launch {
@@ -971,23 +1042,33 @@ class OverlayDictationService : Service() {
     }
 
     private fun collapseToOrb() {
-        waveformView?.setMode(LiveWaveformView.Mode.OFF)
-        waveformView?.visibility = View.GONE
+        liveDot?.apply {
+            setRunning(false)
+            visibility = View.GONE
+        }
+        waveformView?.apply {
+            setMode(DynamicWaveView.Mode.OFF)
+            visibility = View.GONE
+        }
         resultGlyph?.visibility = View.GONE
         statusText?.visibility = View.GONE
         brandMark?.apply {
             visibility = View.VISIBLE
-            setActive(pillShell?.visibility == View.VISIBLE)
+            setRunning(pillShell?.visibility == View.VISIBLE)
         }
 
         val orbSize = dp(ORB_SIZE_DP)
-        pillShell?.setMode(GlowMode.IDLE)
-        pillShell?.contentDescription = DESC_IDLE
-        pillContent?.apply {
-            minimumHeight = orbSize
-            setPadding(dp(11), dp(7), dp(11), dp(7))
+        pillBody?.apply {
+            setMode(CapsuleMode.IDLE)
+            setAnimated(false)
         }
-        playStatePop()
+        (pillBody?.getChildAt(0) as? LinearLayout)?.apply {
+            minimumHeight = orbSize
+            minimumWidth = orbSize
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        pillShell?.contentDescription = DESC_IDLE
+        playTransitionPop()
     }
 
     private fun getScreenBounds(): Pair<Int, Int> =
@@ -1012,7 +1093,7 @@ class OverlayDictationService : Service() {
     private data class SafeInsets(val top: Int, val bottom: Int)
 
     private fun viewHeightEstimate(view: View): Int =
-        if (view.height > 0) view.height else dp(ORB_SIZE_DP + GLOW_PAD_DP * 2)
+        if (view.height > 0) view.height else dp(ORB_SIZE_DP + SHADOW_PAD_DP * 2)
 
     private fun safeUpdateLayout(view: View, params: WindowManager.LayoutParams) {
         if (view.isAttachedToWindow) {
@@ -1028,303 +1109,175 @@ class OverlayDictationService : Service() {
         ).toInt()
 
     /**
-     * Liquid-obsidian glass container with unclipped feathered ambient aurora glow,
-     * optical top specular highlight rim, and sweeping shimmer while polishing.
-     * Uses purely GPU-accelerated layered gradients (no BlurMaskFilter glitches).
+     * Ultra-clean Dynamic-Island capsule surface.
+     * Uses solid matte carbon (#FA101013) + single crisp hairline border (zero cutouts/banding!).
+     * Rotates a sleek SweepGradient beam around the border while Polishing/Recording.
      */
-    private class GlowPillLayout(
-        context: Context,
-        private val glowPadPx: Int
-    ) : FrameLayout(context) {
-
+    private class CapsuleSurfaceView(context: Context) : FrameLayout(context) {
         private val density = context.resources.displayMetrics.density
-        private val pillRect = RectF()
-        private val haloRect = RectF()
-        private val rimMatrix = Matrix()
-
-        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val rect = RectF()
+        private val sweepMatrix = Matrix()
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#FA101013")
+        }
         private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = density * 1.15f
+            strokeWidth = density * 1.1f
         }
-
-        private var mode = GlowMode.IDLE
+        private var mode = CapsuleMode.IDLE
+        private var animated = false
         private var targetAmp = 0f
         private var smoothedAmp = 0f
-        private var activeLoop = false
-        private var shimmerShader: LinearGradient? = null
-        private var idleRimShader: LinearGradient? = null
-        private var bodyShader: LinearGradient? = null
-        private var sheenShader: LinearGradient? = null
-
-        private var glowTickRunnable: Runnable? = null
+        private var sweepShader: SweepGradient? = null
 
         init {
             setWillNotDraw(false)
         }
 
-        fun setMode(newMode: GlowMode) {
+        fun setMode(newMode: CapsuleMode) {
             if (mode == newMode) return
             mode = newMode
-            rebuildShaders()
+            rebuildSweep()
+            invalidateOutline()
             invalidate()
-            scheduleNextIfNeeded()
+        }
+
+        fun setAnimated(isAnimated: Boolean) {
+            if (animated == isAnimated) return
+            animated = isAnimated
+            if (animated && isAttachedToWindow) {
+                postInvalidateOnAnimation()
+            }
         }
 
         fun setAmplitude(level: Float) {
             targetAmp = level.coerceIn(0f, 1f)
-            if (activeLoop && isAttachedToWindow) {
-                postInvalidateOnAnimation()
-            }
-        }
-
-        fun setGlowActive(active: Boolean) {
-            if (activeLoop == active) return
-            activeLoop = active
-            if (active) {
-                scheduleNextIfNeeded()
-            } else {
-                stopAnimationLoop()
-            }
-        }
-
-        fun stopAnimationLoop() {
-            glowTickRunnable?.let { removeCallbacks(it) }
-            glowTickRunnable = null
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
-            rebuildShaders()
+            rebuildSweep()
+            invalidateOutline()
         }
 
-        override fun onDetachedFromWindow() {
-            stopAnimationLoop()
-            super.onDetachedFromWindow()
-        }
-
-        private fun rebuildShaders() {
-            val top = glowPadPx.toFloat()
-            val bottom = (height - glowPadPx).toFloat().coerceAtLeast(top + 1f)
-            val left = glowPadPx.toFloat()
-            val right = (width - glowPadPx).toFloat().coerceAtLeast(left + 1f)
-
-            val topColor = when (mode) {
-                GlowMode.RECORDING -> Color.parseColor("#FA1E1416")
-                GlowMode.COMMAND -> Color.parseColor("#FA1E1910")
-                GlowMode.SUCCESS -> Color.parseColor("#FA101D16")
-                GlowMode.ERROR -> Color.parseColor("#FA211312")
-                GlowMode.IDLE, GlowMode.POLISHING -> Color.parseColor("#FA222229")
-            }
-            val bottomColor = Color.parseColor("#FA08080A")
-            bodyShader = LinearGradient(0f, top, 0f, bottom, topColor, bottomColor, Shader.TileMode.CLAMP)
-
-            // Subtle top-half liquid glass reflection
-            sheenShader = LinearGradient(
-                0f, top, 0f, top + (bottom - top) * 0.48f,
-                Color.parseColor("#2AFFFFFF"),
-                Color.TRANSPARENT,
-                Shader.TileMode.CLAMP
-            )
-
-            // Optical rim highlight (brighter on top edge, whisper-soft sides)
-            val rimColors = when (mode) {
-                GlowMode.RECORDING -> intArrayOf(
-                    Color.parseColor("#B8FF6B5E"),
-                    Color.parseColor("#38FFFFFF"),
-                    Color.parseColor("#88FF3B30")
+        private fun rebuildSweep() {
+            val cx = width / 2f
+            val cy = height / 2f
+            if (cx <= 0f || cy <= 0f) return
+            sweepShader = when (mode) {
+                CapsuleMode.RECORDING -> SweepGradient(
+                    cx, cy,
+                    intArrayOf(
+                        Color.parseColor("#24FF3B30"),
+                        Color.parseColor("#CCFF453A"),
+                        Color.parseColor("#38FFFFFF"),
+                        Color.parseColor("#24FF3B30")
+                    ),
+                    floatArrayOf(0f, 0.22f, 0.45f, 1f)
                 )
-                GlowMode.COMMAND -> intArrayOf(
-                    Color.parseColor("#C8FFD60A"),
-                    Color.parseColor("#38FFFFFF"),
-                    Color.parseColor("#88FF9F0A")
+                CapsuleMode.COMMAND -> SweepGradient(
+                    cx, cy,
+                    intArrayOf(
+                        Color.parseColor("#24FF9F0A"),
+                        Color.parseColor("#DDFFD60A"),
+                        Color.parseColor("#38FFFFFF"),
+                        Color.parseColor("#24FF9F0A")
+                    ),
+                    floatArrayOf(0f, 0.22f, 0.45f, 1f)
                 )
-                GlowMode.SUCCESS -> intArrayOf(
-                    Color.parseColor("#B84ADE80"),
-                    Color.parseColor("#32FFFFFF"),
-                    Color.parseColor("#7822C55E")
+                CapsuleMode.POLISHING -> SweepGradient(
+                    cx, cy,
+                    intArrayOf(
+                        Color.parseColor("#20FFFFFF"),
+                        Color.parseColor("#EEFFFFFF"),
+                        Color.parseColor("#66FFD1C1"),
+                        Color.parseColor("#20FFFFFF")
+                    ),
+                    floatArrayOf(0f, 0.18f, 0.36f, 1f)
                 )
-                GlowMode.ERROR -> intArrayOf(
-                    Color.parseColor("#B8FF6961"),
-                    Color.parseColor("#32FFFFFF"),
-                    Color.parseColor("#88FF3B30")
-                )
-                GlowMode.IDLE, GlowMode.POLISHING -> intArrayOf(
-                    Color.parseColor("#78FFFFFF"),
-                    Color.parseColor("#18FFFFFF"),
-                    Color.parseColor("#30FFFFFF")
-                )
-            }
-            idleRimShader = LinearGradient(
-                0f, top, 0f, bottom,
-                rimColors,
-                floatArrayOf(0f, 0.52f, 1f),
-                Shader.TileMode.CLAMP
-            )
-
-            val span = (right - left).coerceAtLeast(density * 64f)
-            shimmerShader = LinearGradient(
-                0f, top, span, bottom,
-                intArrayOf(
-                    Color.parseColor("#28FFFFFF"),
-                    Color.parseColor("#E0FFFFFF"),
-                    Color.parseColor("#B0FF9F80"),
-                    Color.parseColor("#28FFFFFF")
-                ),
-                floatArrayOf(0f, 0.35f, 0.60f, 1f),
-                Shader.TileMode.REPEAT
-            )
-        }
-
-        private fun scheduleNextIfNeeded() {
-            if (!activeLoop || !isAttachedToWindow) return
-            if (mode == GlowMode.IDLE) {
-                // Ultra-gentle low-CPU ambient breath while idle (~20fps max, 0fps when hidden)
-                if (glowTickRunnable == null) {
-                    val tick = object : Runnable {
-                        override fun run() {
-                            if (activeLoop && isAttachedToWindow && mode == GlowMode.IDLE) {
-                                invalidate()
-                                postDelayed(this, 50L)
-                            } else {
-                                glowTickRunnable = null
-                            }
-                        }
-                    }
-                    glowTickRunnable = tick
-                    postDelayed(tick, 50L)
-                }
-            } else {
-                postInvalidateOnAnimation()
+                else -> null
             }
         }
 
         override fun onDraw(canvas: Canvas) {
-            val left = glowPadPx.toFloat()
-            val top = glowPadPx.toFloat()
-            val right = (width - glowPadPx).toFloat()
-            val bottom = (height - glowPadPx).toFloat()
-            if (right <= left || bottom <= top) return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
 
-            val radius = (bottom - top) / 2f
-            val timeSec = SystemClock.uptimeMillis() / 1000.0
-            val breath = (sin(timeSec * 2.2) * 0.5 + 0.5).toFloat()
+            val radius = h / 2f
+            rect.set(0f, 0f, w, h)
+            canvas.drawRoundRect(rect, radius, radius, fillPaint)
 
-            // Smooth voice loudness envelope
-            val alphaRate = if (targetAmp > smoothedAmp) 0.45f else 0.18f
-            smoothedAmp += (targetAmp - smoothedAmp) * alphaRate
+            // Smooth voice loudness envelope for subtle reactive rim thickness/brightness
+            val rate = if (targetAmp > smoothedAmp) 0.42f else 0.18f
+            smoothedAmp += (targetAmp - smoothedAmp) * rate
 
-            // 1. Soft grounded ambient obsidian drop shadow (3 feathered layers)
-            for (layer in 3 downTo 1) {
-                val spread = density * (layer * 2.4f)
-                val yOffset = density * (layer * 0.9f)
-                haloRect.set(left - spread, top - spread + yOffset, right + spread, bottom + spread + yOffset)
-                shadowPaint.color = Color.argb(18 - layer * 3, 0, 0, 0)
-                canvas.drawRoundRect(haloRect, radius + spread, radius + spread, shadowPaint)
-            }
-
-            // 2. Radiant outer aurora bloom based on mode & real mic voice loudness
-            val bloomColor: Int
-            val bloomStrength: Float
-            when (mode) {
-                GlowMode.RECORDING -> {
-                    bloomColor = COLOR_RED
-                    bloomStrength = 0.24f + breath * 0.14f + smoothedAmp * 0.46f
-                }
-                GlowMode.COMMAND -> {
-                    bloomColor = COLOR_AMBER
-                    bloomStrength = 0.26f + breath * 0.14f + smoothedAmp * 0.44f
-                }
-                GlowMode.POLISHING -> {
-                    bloomColor = COLOR_PEARL_WARM
-                    bloomStrength = 0.18f + breath * 0.18f
-                }
-                GlowMode.SUCCESS -> {
-                    bloomColor = COLOR_SUCCESS
-                    bloomStrength = 0.28f + breath * 0.12f
-                }
-                GlowMode.ERROR -> {
-                    bloomColor = COLOR_RED
-                    bloomStrength = 0.26f + breath * 0.08f
-                }
-                GlowMode.IDLE -> {
-                    bloomColor = COLOR_RED
-                    bloomStrength = 0.05f + breath * 0.06f
-                }
-            }
-
-            val maxSpread = density * (if (mode == GlowMode.IDLE) 6.5f else 8.5f + smoothedAmp * 3.8f)
-            for (i in 3 downTo 1) {
-                val frac = i / 3f
-                val spread = maxSpread * frac
-                haloRect.set(left - spread, top - spread, right + spread, bottom + spread)
-                val layerAlpha = (bloomStrength * (1.15f - frac * 0.72f) * 145f).toInt().coerceIn(0, 140)
-                haloPaint.color = ColorUtils.setAlphaComponent(bloomColor, layerAlpha)
-                canvas.drawRoundRect(haloRect, radius + spread, radius + spread, haloPaint)
-            }
-
-            // 3. Liquid-obsidian capsule body
-            pillRect.set(left, top, right, bottom)
-            bodyPaint.shader = bodyShader
-            canvas.drawRoundRect(pillRect, radius, radius, bodyPaint)
-
-            // 4. Delicate top glass specular sheen inset slightly inside the capsule
-            val sheenInset = density * 1.6f
-            haloRect.set(left + sheenInset, top + sheenInset, right - sheenInset, top + (bottom - top) * 0.50f)
-            sheenPaint.shader = sheenShader
-            canvas.drawRoundRect(haloRect, radius - sheenInset, radius - sheenInset, sheenPaint)
-
-            // 5. Optical glass rim (sweeping pearl shimmer while polishing!)
-            val rimInset = rimPaint.strokeWidth / 2f
-            haloRect.set(left + rimInset, top + rimInset, right - rimInset, bottom - rimInset)
-            if (mode == GlowMode.POLISHING && shimmerShader != null) {
-                val shift = ((timeSec * 1.35) % 1.0).toFloat() * (right - left) * 2f
-                rimMatrix.setTranslate(shift, 0f)
-                shimmerShader?.setLocalMatrix(rimMatrix)
-                rimPaint.shader = shimmerShader
+            val rimStroke = if (mode == CapsuleMode.RECORDING || mode == CapsuleMode.COMMAND) {
+                density * (1.15f + smoothedAmp * 0.55f)
             } else {
-                rimPaint.shader = idleRimShader
+                density * 1.0f
             }
-            canvas.drawRoundRect(haloRect, radius - rimInset, radius - rimInset, rimPaint)
+            rimPaint.strokeWidth = rimStroke
+            val inset = rimStroke / 2f
+            rect.set(inset, inset, w - inset, h - inset)
 
-            // Continue 60fps loop only for active animated modes (IDLE uses low-power runnable).
-            if (activeLoop && isAttachedToWindow && mode != GlowMode.IDLE) {
+            val activeSweep = sweepShader
+            if (animated && activeSweep != null) {
+                val timeSec = SystemClock.uptimeMillis() / 1000.0
+                val speed = when (mode) {
+                    CapsuleMode.POLISHING -> 260.0
+                    CapsuleMode.RECORDING, CapsuleMode.COMMAND -> 125.0 + smoothedAmp * 90.0
+                    else -> 0.0
+                }
+                val degrees = ((timeSec * speed) % 360.0).toFloat()
+                sweepMatrix.setRotate(degrees, w / 2f, h / 2f)
+                activeSweep.setLocalMatrix(sweepMatrix)
+                rimPaint.shader = activeSweep
+            } else {
+                rimPaint.shader = null
+                rimPaint.color = when (mode) {
+                    CapsuleMode.SUCCESS -> Color.parseColor("#B022C55E")
+                    CapsuleMode.ERROR -> Color.parseColor("#B0FF3B30")
+                    else -> Color.parseColor("#33FFFFFF")
+                }
+            }
+
+            canvas.drawRoundRect(rect, radius - inset, radius - inset, rimPaint)
+
+            if (animated && isAttachedToWindow && activeSweep != null) {
                 postInvalidateOnAnimation()
             }
         }
     }
 
     /**
-     * Idle 5-bar precision acoustic emblem with a gently breathing luminous studio-red center peak.
+     * Crisp 5-bar acoustic icon with gentle living motion when visible (zero blurry halos!).
      */
-    private class BreathingBrandMarkView(context: Context) : View(context) {
+    private class AnimatedBrandMarkView(context: Context) : View(context) {
         private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val rect = RectF()
-        private val heights = floatArrayOf(0.32f, 0.64f, 0.90f, 0.58f, 0.34f)
-        private var active = false
+        private val baseHeights = floatArrayOf(0.32f, 0.64f, 0.90f, 0.58f, 0.34f)
+        private var running = false
         private var tickRunnable: Runnable? = null
 
-        fun setActive(isActive: Boolean) {
-            if (active == isActive) return
-            active = isActive
-            if (active) {
+        fun setRunning(isRunning: Boolean) {
+            if (running == isRunning) return
+            running = isRunning
+            if (running) {
                 if (tickRunnable == null) {
                     val tick = object : Runnable {
                         override fun run() {
-                            if (active && isAttachedToWindow && visibility == View.VISIBLE) {
+                            if (running && isAttachedToWindow && visibility == View.VISIBLE) {
                                 invalidate()
-                                postDelayed(this, 45L)
+                                postDelayed(this, 40L)
                             } else {
                                 tickRunnable = null
                             }
                         }
                     }
                     tickRunnable = tick
-                    postDelayed(tick, 45L)
+                    postDelayed(tick, 40L)
                 }
             } else {
                 tickRunnable?.let { removeCallbacks(it) }
@@ -1341,29 +1294,27 @@ class OverlayDictationService : Service() {
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
-            val count = heights.size
-            val gap = w * 0.10f
+            val count = baseHeights.size
+            val gap = w * 0.11f
             val barW = (w - gap * (count - 1)) / count
             val r = barW / 2f
-            val breath = if (active) (sin(SystemClock.uptimeMillis() / 1000.0 * 2.4) * 0.5 + 0.5).toFloat() else 0.5f
+            val t = SystemClock.uptimeMillis() / 1000.0
 
             for (i in 0 until count) {
-                val scale = if (i == 2) 0.90f + breath * 0.12f else 0.94f + (1f - breath) * 0.06f
-                val barH = h * heights[i] * scale
+                val wave = if (running) {
+                    0.82f + 0.18f * sin(t * 2.8 + i * 0.7).toFloat()
+                } else {
+                    1f
+                }
+                val barH = (h * baseHeights[i] * wave).coerceIn(barW, h)
                 val left = i * (barW + gap)
                 val top = (h - barH) / 2f
 
-                if (i == 2) {
-                    // Subtle halo right behind the live studio-red center bar
-                    val glowPad = barW * 0.85f
-                    rect.set(left - glowPad, top - glowPad, left + barW + glowPad, top + barH + glowPad)
-                    glowPaint.color = ColorUtils.setAlphaComponent(COLOR_RED, (55 + breath * 55).toInt())
-                    canvas.drawRoundRect(rect, r + glowPad, r + glowPad, glowPaint)
-                    barPaint.color = ColorUtils.blendARGB(COLOR_RED, COLOR_CORAL, breath * 0.35f)
-                } else {
-                    barPaint.color = if (i == 0 || i == 4) COLOR_WHITE_MUTED else COLOR_WHITE
+                barPaint.color = when (i) {
+                    2 -> COLOR_RED
+                    0, 4 -> COLOR_WHITE_MUTED
+                    else -> COLOR_WHITE
                 }
-
                 rect.set(left, top, left + barW, top + barH)
                 canvas.drawRoundRect(rect, r, r, barPaint)
             }
@@ -1371,24 +1322,64 @@ class OverlayDictationService : Service() {
     }
 
     /**
-     * Silky 7-bar glowing waveform with soft aura underlay + hot-core luminous bars.
+     * Crisp pulsing live recording dot (instant visual cue the instant you tap!).
      */
-    private class LiveWaveformView(context: Context) : View(context) {
-        enum class Mode { OFF, RECORDING, SHIMMER }
+    private class LiveRecordDotView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private var dotColor = COLOR_RED
+        private var running = false
 
-        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        fun setDotColor(color: Int) {
+            dotColor = color
+            invalidate()
+        }
+
+        fun setRunning(isRunning: Boolean) {
+            if (running == isRunning) return
+            running = isRunning
+            if (running && isAttachedToWindow) {
+                postInvalidateOnAnimation()
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val baseR = minOf(width, height) * 0.36f
+            val t = SystemClock.uptimeMillis() / 1000.0
+            val pulse = if (running) (sin(t * 5.2) * 0.5 + 0.5).toFloat() else 0f
+
+            // Subtle outer pulse ring (razor-thin soft ring, zero chunky glow!)
+            if (running) {
+                paint.color = ColorUtils.setAlphaComponent(dotColor, (110 * (1f - pulse)).toInt())
+                canvas.drawCircle(cx, cy, baseR * (1f + pulse * 0.55f), paint)
+            }
+            paint.color = dotColor
+            canvas.drawCircle(cx, cy, baseR, paint)
+
+            if (running && isAttachedToWindow) {
+                postInvalidateOnAnimation()
+            }
+        }
+    }
+
+    /**
+     * Energetic, super-crisp 9-bar equalizer that moves immediately on tap and bounces dynamically
+     * with real speech loudness (zero blurry cutout halos!).
+     */
+    private class DynamicWaveView(context: Context) : View(context) {
+        enum class Mode { OFF, RECORDING, THINKING }
+
+        private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val barRect = RectF()
-        private val weights = floatArrayOf(0.38f, 0.68f, 0.90f, 1.0f, 0.88f, 0.66f, 0.38f)
-        private val heights = FloatArray(7) { 0.22f }
+        private val weights = floatArrayOf(0.42f, 0.68f, 0.90f, 1.0f, 0.85f, 0.96f, 0.78f, 0.58f, 0.38f)
+        private val heights = FloatArray(9) { 0.25f }
         private var targetAmplitude = 0f
-        private var coreColor = COLOR_RED
-        private var accentColor = COLOR_CORAL
+        private var barColor = COLOR_RED
         private var mode = Mode.OFF
 
-        fun setPalette(core: Int, accent: Int) {
-            coreColor = core
-            accentColor = accent
+        fun setBarColor(color: Int) {
+            barColor = color
             if (mode != Mode.OFF) invalidate()
         }
 
@@ -1414,44 +1405,46 @@ class OverlayDictationService : Service() {
             if (w <= 0f || h <= 0f) return
 
             val count = heights.size
-            val gap = w * 0.085f
+            val gap = w * 0.068f
             val barW = (w - gap * (count - 1)) / count
-            val radius = barW / 2f
+            val r = barW / 2f
             val minBar = h * 0.20f
-            val maxBar = h * 0.94f
-            val timeSec = SystemClock.uptimeMillis() / 1000.0
+            val maxBar = h * 0.96f
+            val t = SystemClock.uptimeMillis() / 1000.0
 
             for (i in 0 until count) {
                 val target = when (mode) {
                     Mode.RECORDING -> {
-                        val ripple = 0.74f + 0.26f * sin(timeSec * 14.0 + i * 0.95).toFloat()
-                        (0.22f + targetAmplitude * weights[i] * ripple).coerceIn(0.22f, 1f)
+                        // Lively organic idle wave so it NEVER looks dead on tap, amplified hard by speech!
+                        val livingWave = (sin(t * 9.5 + i * 0.95) * 0.5 + 0.5).toFloat()
+                        val fastHarmonic = (sin(t * 17.0 - i * 1.45) * 0.5 + 0.5).toFloat()
+                        val base = 0.16f + livingWave * 0.22f
+                        val voice = targetAmplitude * (0.55f + fastHarmonic * 0.45f) * 0.72f
+                        ((base + voice) * weights[i]).coerceIn(0.18f, 1f)
                     }
-                    Mode.SHIMMER -> {
-                        val wave = (sin(timeSec * 7.2 - i * 0.72) * 0.5 + 0.5).toFloat()
-                        0.22f + wave * 0.68f * weights[i]
+                    Mode.THINKING -> {
+                        val ripple = (sin(t * 7.5 - i * 0.65) * 0.5 + 0.5).toFloat()
+                        0.22f + ripple * 0.58f * weights[i]
                     }
-                    Mode.OFF -> 0.20f
+                    Mode.OFF -> 0.18f
                 }
-                val rate = if (target > heights[i]) 0.50f else 0.22f
+
+                val rate = if (target > heights[i]) 0.48f else 0.24f
                 heights[i] += (target - heights[i]) * rate
 
                 val barH = max(minBar, heights[i] * maxBar)
                 val left = i * (barW + gap)
                 val top = (h - barH) / 2f
 
-                // Soft luminous bloom behind each active bar
-                val glowPad = barW * 0.60f
-                barRect.set(left - glowPad, top - glowPad, left + barW + glowPad, top + barH + glowPad)
-                val glowAlpha = (75 + heights[i] * 85).toInt().coerceIn(0, 150)
-                glowPaint.color = ColorUtils.setAlphaComponent(accentColor, glowAlpha)
-                canvas.drawRoundRect(barRect, radius + glowPad, radius + glowPad, glowPaint)
-
-                // Crisp bright core pill (blends hotter toward white on loud peaks!)
-                val hotMix = if (mode == Mode.RECORDING) (heights[i] * 0.45f).coerceIn(0f, 0.45f) else 0.25f
-                corePaint.color = ColorUtils.blendARGB(coreColor, COLOR_WHITE, hotMix)
+                // Crisp white/accent blend — center loud peaks brighten smoothly!
+                barPaint.color = if (mode == Mode.RECORDING) {
+                    val whiteMix = (heights[i] * 0.35f).coerceIn(0f, 0.35f)
+                    ColorUtils.blendARGB(barColor, COLOR_WHITE, whiteMix)
+                } else {
+                    ColorUtils.setAlphaComponent(COLOR_WHITE, (130 + heights[i] * 125).toInt().coerceIn(0, 255))
+                }
                 barRect.set(left, top, left + barW, top + barH)
-                canvas.drawRoundRect(barRect, radius, radius, corePaint)
+                canvas.drawRoundRect(barRect, r, r, barPaint)
             }
 
             if (isAttachedToWindow) {
@@ -1461,10 +1454,10 @@ class OverlayDictationService : Service() {
     }
 
     /**
-     * Animated self-drawing checkmark (emerald) or error cross (studio red) inside a glowing ring.
+     * Crisp self-drawing checkmark (emerald) or error alert (studio red).
      */
     private class ResultGlyphView(context: Context) : View(context) {
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -1481,10 +1474,10 @@ class OverlayDictationService : Service() {
 
         fun play(success: Boolean) {
             isSuccess = success
-            ringPaint.color = if (success) COLOR_SUCCESS else COLOR_RED
+            circlePaint.color = if (success) COLOR_SUCCESS else COLOR_RED
             animator?.cancel()
             animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 280L
+                duration = 260L
                 interpolator = DecelerateInterpolator(2f)
                 addUpdateListener { anim ->
                     progress = anim.animatedValue as Float
@@ -1504,7 +1497,7 @@ class OverlayDictationService : Service() {
             val cx = width / 2f
             val cy = height / 2f
             val r = minOf(width, height) / 2f
-            canvas.drawCircle(cx, cy, r, ringPaint)
+            canvas.drawCircle(cx, cy, r, circlePaint)
 
             fullPath.rewind()
             if (isSuccess) {
@@ -1526,15 +1519,14 @@ class OverlayDictationService : Service() {
     }
 
     /**
-     * Liquid-obsidian circular bottom dismiss zone that blooms studio-red on hover.
+     * Clean matte-carbon circular dismiss target with hardware shadow (turns studio red on hover).
      */
     private class DismissTargetView(context: Context) : View(context) {
         private val density = context.resources.displayMetrics.density
-        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = density * 1.2f
+            strokeWidth = density * 1.1f
         }
         private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -1549,9 +1541,9 @@ class OverlayDictationService : Service() {
             active = isActive
             animate().cancel()
             animate()
-                .scaleX(if (active) 1.18f else 1f)
-                .scaleY(if (active) 1.18f else 1f)
-                .setDuration(180L)
+                .scaleX(if (active) 1.16f else 1f)
+                .scaleY(if (active) 1.16f else 1f)
+                .setDuration(170L)
                 .setInterpolator(OvershootInterpolator(1.3f))
                 .start()
             invalidate()
@@ -1560,21 +1552,13 @@ class OverlayDictationService : Service() {
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
-            val r = (minOf(width, height) / 2f) - density * 4f
-
-            haloPaint.color = if (active) {
-                ColorUtils.setAlphaComponent(COLOR_RED, 95)
-            } else {
-                Color.argb(55, 0, 0, 0)
-            }
-            canvas.drawCircle(cx, cy, r + density * 3.5f, haloPaint)
-
-            bgPaint.color = if (active) COLOR_RED else Color.parseColor("#EC111115")
-            strokePaint.color = if (active) Color.parseColor("#AAFFFFFF") else Color.parseColor("#44FFFFFF")
+            val r = minOf(width, height) / 2f
+            bgPaint.color = if (active) COLOR_RED else Color.parseColor("#FA121216")
+            strokePaint.color = if (active) Color.parseColor("#88FFFFFF") else Color.parseColor("#30FFFFFF")
             canvas.drawCircle(cx, cy, r, bgPaint)
-            canvas.drawCircle(cx, cy, r, strokePaint)
+            canvas.drawCircle(cx, cy, r - strokePaint.strokeWidth / 2f, strokePaint)
 
-            val half = r * 0.28f
+            val half = r * 0.27f
             canvas.drawLine(cx - half, cy - half, cx + half, cy + half, crossPaint)
             canvas.drawLine(cx + half, cy - half, cx - half, cy + half, crossPaint)
         }
@@ -1590,16 +1574,16 @@ class OverlayDictationService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val HIDE_DEBOUNCE_MS = 280L
         private const val LONG_PRESS_MS = 500L
-        private const val SNAP_DURATION_MS = 260L
+        private const val SNAP_DURATION_MS = 250L
         private const val KEYBOARD_SHIFT_MS = 180L
-        private const val FEEDBACK_HOLD_MS = 1_500L
+        private const val FEEDBACK_HOLD_MS = 1_450L
 
         private const val ORB_SIZE_DP = 46
-        private const val PILL_HEIGHT_DP = 42
-        private const val GLOW_PAD_DP = 12
+        private const val PILL_HEIGHT_DP = 44
+        private const val SHADOW_PAD_DP = 10
         private const val VERTICAL_MARGIN_DP = 12
         private const val KEYBOARD_GAP_DP = 12
-        private const val DISMISS_SIZE_DP = 56
+        private const val DISMISS_SIZE_DP = 52
         private const val DISMISS_BOTTOM_MARGIN_DP = 28
         private const val DISMISS_MAGNET_DP = 76
 
@@ -1609,13 +1593,10 @@ class OverlayDictationService : Service() {
         const val ACTION_REFRESH_MODE = "com.flowvoice.app.action.REFRESH_MODE"
 
         private val COLOR_WHITE = Color.parseColor("#FFFFFFFF")
-        private val COLOR_WHITE_MUTED = Color.parseColor("#B8FFFFFF")
-        private val COLOR_TEXT_DIM = Color.parseColor("#FF9898A2")
+        private val COLOR_WHITE_MUTED = Color.parseColor("#B0FFFFFF")
+        private val COLOR_TEXT_MUTED = Color.parseColor("#FF9898A2")
         private val COLOR_RED = Color.parseColor("#FFFF3B30")
-        private val COLOR_CORAL = Color.parseColor("#FFFF6B5E")
         private val COLOR_AMBER = Color.parseColor("#FFFF9F0A")
-        private val COLOR_GOLD = Color.parseColor("#FFFFD60A")
-        private val COLOR_PEARL_WARM = Color.parseColor("#FFFFC4B0")
         private val COLOR_SUCCESS = Color.parseColor("#FF22C55E")
 
         private val _isRunning = MutableStateFlow(false)
