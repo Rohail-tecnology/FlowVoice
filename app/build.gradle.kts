@@ -14,8 +14,8 @@ android {
         applicationId = "com.flowvoice.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.5.9"
+        versionCode = 19
+        versionName = "0.5.10"
     }
 
     buildTypes {

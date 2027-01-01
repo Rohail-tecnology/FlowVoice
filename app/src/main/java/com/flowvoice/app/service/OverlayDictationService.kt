@@ -2,6 +2,7 @@ package com.flowvoice.app.service
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
+import android.animation.ArgbEvaluator
 import android.animation.LayoutTransition
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -45,6 +46,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -164,7 +166,7 @@ class OverlayDictationService : Service() {
 
     private enum class PillState { IDLE, STARTING, RECORDING, TRANSCRIBING, RETRY }
 
-    private enum class CapsuleMode { IDLE, RECORDING, COMMAND, POLISHING, SUCCESS, ERROR }
+    private enum class CapsuleMode { IDLE, STARTING, RECORDING, COMMAND, POLISHING, SUCCESS, ERROR }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -480,7 +482,7 @@ class OverlayDictationService : Service() {
 
         // Single crisp capsule using real Android ViewOutlineProvider hardware shadow (zero bands/cutouts!).
         val body = CapsuleSurfaceView(this).apply {
-            elevation = dp(8).toFloat()
+            elevation = dp(7).toFloat()
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     val r = view.height / 2f
@@ -495,18 +497,22 @@ class OverlayDictationService : Service() {
             )
         }
 
+        val easeCurve = PathInterpolator(0.2f, 0f, 0f, 1f)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             minimumWidth = orbSize
             minimumHeight = orbSize
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(11), 0, dp(11), 0)
             layoutTransition = LayoutTransition().apply {
-                setDuration(190L)
-                setInterpolator(LayoutTransition.CHANGE_APPEARING, DecelerateInterpolator(2f))
-                setInterpolator(LayoutTransition.CHANGE_DISAPPEARING, DecelerateInterpolator(2f))
-                setInterpolator(LayoutTransition.APPEARING, DecelerateInterpolator(2f))
-                setInterpolator(LayoutTransition.DISAPPEARING, DecelerateInterpolator(2f))
+                setDuration(210L)
+                setAnimateParentHierarchy(false)
+                // Disable overlapping child fade transitions; views animate cleanly on their own.
+                disableTransitionType(LayoutTransition.APPEARING)
+                disableTransitionType(LayoutTransition.DISAPPEARING)
+                setInterpolator(LayoutTransition.CHANGE_APPEARING, easeCurve)
+                setInterpolator(LayoutTransition.CHANGE_DISAPPEARING, easeCurve)
+                setInterpolator(LayoutTransition.CHANGING, easeCurve)
                 enableTransitionType(LayoutTransition.CHANGING)
             }
             layoutParams = FrameLayout.LayoutParams(
@@ -517,7 +523,7 @@ class OverlayDictationService : Service() {
         }
 
         val mark = AnimatedBrandMarkView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(23), dp(23))
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
             setRunning(startVisible)
         }
         brandMark = mark
@@ -531,7 +537,7 @@ class OverlayDictationService : Service() {
         liveDot = dot
 
         val waveform = DynamicWaveView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(22)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(22)).apply {
                 marginEnd = dp(10)
             }
             visibility = View.GONE
@@ -551,6 +557,8 @@ class OverlayDictationService : Service() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             fontFeatureSettings = "tnum"
+            letterSpacing = 0.01f
+            includeFontPadding = false
             maxLines = 1
             visibility = View.GONE
         }
@@ -561,12 +569,14 @@ class OverlayDictationService : Service() {
             setTextColor(COLOR_WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(9), dp(3), dp(9), dp(3))
+            letterSpacing = 0.01f
+            includeFontPadding = false
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             background = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                 cornerRadius = dp(999).toFloat()
-                setColor(Color.parseColor("#2AFFFFFF"))
-                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+                setColor(Color.parseColor("#24FFFFFF"))
+                setStroke(dp(1), Color.parseColor("#2EFFFFFF"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -760,21 +770,21 @@ class OverlayDictationService : Service() {
             .scaleX(target)
             .scaleY(target)
             .rotation(0f)
-            .setDuration(250L)
-            .setInterpolator(OvershootInterpolator(1.6f))
+            .setDuration(220L)
+            .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
             .start()
     }
 
     private fun playTransitionPop() {
         val body = pillBody ?: return
         body.animate().cancel()
-        body.scaleX = 0.88f
-        body.scaleY = 0.88f
+        body.scaleX = 0.95f
+        body.scaleY = 0.95f
         body.animate()
             .scaleX(1f)
             .scaleY(1f)
-            .setDuration(260L)
-            .setInterpolator(OvershootInterpolator(1.4f))
+            .setDuration(210L)
+            .setInterpolator(OvershootInterpolator(1.1f))
             .start()
     }
 
@@ -808,7 +818,7 @@ class OverlayDictationService : Service() {
         snapAnimator?.cancel()
         snapAnimator = ValueAnimator.ofInt(startX, targetX).apply {
             duration = SNAP_DURATION_MS
-            interpolator = OvershootInterpolator(0.95f)
+            interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
             addUpdateListener { anim ->
                 params.x = anim.animatedValue as Int
                 params.y = clampedY
@@ -1108,8 +1118,8 @@ class OverlayDictationService : Service() {
         pillState = PillState.STARTING
         showActivePill(
             label = "Starting…",
-            mode = CapsuleMode.POLISHING,
-            accentColor = COLOR_WHITE,
+            mode = CapsuleMode.STARTING,
+            accentColor = COLOR_WHITE_SOFT,
             waveMode = DynamicWaveView.Mode.THINKING,
             showRecordDot = false
         )
@@ -1356,14 +1366,17 @@ class OverlayDictationService : Service() {
         (pillBody?.getChildAt(0) as? LinearLayout)?.apply {
             minimumHeight = dp(PILL_HEIGHT_DP)
             minimumWidth = 0
-            setPadding(dp(15), dp(8), dp(16), dp(8))
+            setPadding(dp(15), 0, dp(16), 0)
         }
         brandMark?.apply {
             setRunning(false)
             visibility = View.GONE
         }
         resultGlyph?.visibility = View.GONE
-        undoActionView?.visibility = View.GONE
+        undoActionView?.apply {
+            animate().cancel()
+            visibility = View.GONE
+        }
         liveDot?.apply {
             visibility = if (showRecordDot) View.VISIBLE else View.GONE
             setDotColor(accentColor)
@@ -1375,10 +1388,11 @@ class OverlayDictationService : Service() {
             setMode(waveMode)
         }
         statusText?.apply {
+            animate().cancel()
             text = label
             alpha = 0f
             visibility = View.VISIBLE
-            animate().alpha(1f).setDuration(140L).start()
+            animate().alpha(1f).setDuration(150L).setInterpolator(DecelerateInterpolator()).start()
         }
     }
 
@@ -1415,7 +1429,7 @@ class OverlayDictationService : Service() {
         }
         (pillBody?.getChildAt(0) as? LinearLayout)?.apply {
             minimumHeight = dp(PILL_HEIGHT_DP)
-            setPadding(dp(13), dp(8), if (showUndo) dp(10) else dp(17), dp(8))
+            setPadding(dp(13), 0, if (showUndo) dp(9) else dp(16), 0)
         }
         pillShell?.contentDescription = if (showUndo) "$text. Tap Undo to revert." else text
 
@@ -1424,16 +1438,18 @@ class OverlayDictationService : Service() {
             play(isSuccess)
         }
         statusText?.apply {
+            animate().cancel()
             this.text = text
             alpha = 0f
             visibility = View.VISIBLE
-            animate().alpha(1f).setDuration(120L).start()
+            animate().alpha(1f).setDuration(130L).setInterpolator(DecelerateInterpolator()).start()
         }
         undoActionView?.apply {
+            animate().cancel()
             visibility = if (showUndo) View.VISIBLE else View.GONE
             if (showUndo) {
                 alpha = 0f
-                animate().alpha(1f).setDuration(140L).start()
+                animate().alpha(1f).setDuration(160L).setInterpolator(DecelerateInterpolator()).start()
             }
         }
         playTransitionPop()
@@ -1453,13 +1469,15 @@ class OverlayDictationService : Service() {
                 pillState = PillState.IDLE
             }
             if (pillState == PillState.IDLE) {
-                collapseToOrb()
+                val smartMode = secureKeyStore.loadSettings().bubbleMode == BubbleMode.SMART_AUTO
+                val willHide = smartMode && FlowVoiceAccessibilityService.isConnected.value && !focusAllowed
+                collapseToOrb(playPop = !willHide)
                 applyVisibility()
             }
         }
     }
 
-    private fun collapseToOrb() {
+    private fun collapseToOrb(playPop: Boolean = true) {
         liveDot?.apply {
             setRunning(false)
             visibility = View.GONE
@@ -1469,8 +1487,14 @@ class OverlayDictationService : Service() {
             visibility = View.GONE
         }
         resultGlyph?.visibility = View.GONE
-        statusText?.visibility = View.GONE
-        undoActionView?.visibility = View.GONE
+        statusText?.apply {
+            animate().cancel()
+            visibility = View.GONE
+        }
+        undoActionView?.apply {
+            animate().cancel()
+            visibility = View.GONE
+        }
         pendingUndo = null
         brandMark?.apply {
             visibility = View.VISIBLE
@@ -1485,10 +1509,10 @@ class OverlayDictationService : Service() {
         (pillBody?.getChildAt(0) as? LinearLayout)?.apply {
             minimumHeight = orbSize
             minimumWidth = orbSize
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(11), 0, dp(11), 0)
         }
         pillShell?.contentDescription = DESC_IDLE
-        playTransitionPop()
+        if (playPop) playTransitionPop()
     }
 
     private fun getScreenBounds(): Pair<Int, Int> =
@@ -1529,18 +1553,20 @@ class OverlayDictationService : Service() {
         ).toInt()
 
     /**
-     * Tactile anodized-graphite capsule surface inspired by studio audio hardware & Dynamic Island:
-     * - Directional matte-graphite sheen (zero flat dead black).
-     * - Razor-thin top-lit glass specular bevel rim (zero blurry AI neon halos!).
-     * - Micro-press illumination on touch down + reactive SweepGradient orbit while active.
+     * Studio-hardware anodized-obsidian capsule surface:
+     * - Deep matte obsidian body with a whisper of top curvature sheen (zero flat black, zero haze).
+     * - ONE crisp, color-calibrated machined border per state (zero clashing double bevel ring!).
+     * - Smooth ArgbEvaluator border crossfade + continuous phase rotation (zero teleports or off-center
+     *   sweep distortion during orb <-> pill morphing).
      */
     private class CapsuleSurfaceView(context: Context) : FrameLayout(context) {
         private val density = context.resources.displayMetrics.density
         private val rect = RectF()
         private val sweepMatrix = Matrix()
+        private val argbEvaluator = ArgbEvaluator()
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#FA121317")
+            color = Color.parseColor("#FA121318")
         }
         private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -1549,19 +1575,22 @@ class OverlayDictationService : Service() {
             style = Paint.Style.STROKE
             strokeWidth = density * 1.1f
         }
-        private val innerBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = density * 0.85f
-        }
         private var mode = CapsuleMode.IDLE
         private var animated = false
         private var pressedGlow = 0f
         private var pressedTarget = 0f
         private var targetAmp = 0f
         private var smoothedAmp = 0f
+        private var phaseDeg = 0f
+        private var lastFrameMs = 0L
+        private var currentBorderColor = IDLE_RIM_BASE
+        private var targetBorderColor = IDLE_RIM_BASE
         private var sweepShader: SweepGradient? = null
+        private var lastSweepMode: CapsuleMode? = null
+        private var lastSweepW = 0
+        private var lastSweepH = 0
         private var surfaceShader: LinearGradient? = null
-        private var bevelShader: LinearGradient? = null
+        private var idleRimShader: LinearGradient? = null
         private var sheenShader: LinearGradient? = null
 
         init {
@@ -1571,14 +1600,17 @@ class OverlayDictationService : Service() {
         fun setMode(newMode: CapsuleMode) {
             if (mode == newMode) return
             mode = newMode
-            rebuildSweep()
+            targetBorderColor = staticBorderColor(newMode)
+            lastSweepMode = null
             invalidateOutline()
-            invalidate()
+            if (isAttachedToWindow && visibility == View.VISIBLE) {
+                postInvalidateOnAnimation()
+            }
         }
 
         fun setPressedHighlight(pressed: Boolean) {
             pressedTarget = if (pressed) 1f else 0f
-            if (isAttachedToWindow) {
+            if (isAttachedToWindow && visibility == View.VISIBLE) {
                 postInvalidateOnAnimation()
             }
         }
@@ -1586,13 +1618,26 @@ class OverlayDictationService : Service() {
         fun setAnimated(isAnimated: Boolean) {
             if (animated == isAnimated) return
             animated = isAnimated
-            if (animated && isAttachedToWindow) {
-                postInvalidateOnAnimation()
+            if (animated) {
+                lastFrameMs = SystemClock.uptimeMillis()
+                if (isAttachedToWindow && visibility == View.VISIBLE) {
+                    postInvalidateOnAnimation()
+                }
             }
         }
 
         fun setAmplitude(level: Float) {
             targetAmp = level.coerceIn(0f, 1f)
+        }
+
+        private fun staticBorderColor(m: CapsuleMode): Int = when (m) {
+            CapsuleMode.IDLE -> IDLE_RIM_BASE
+            CapsuleMode.STARTING -> Color.parseColor("#52E8ECF2")
+            CapsuleMode.RECORDING -> Color.parseColor("#D9FF453A")
+            CapsuleMode.COMMAND -> Color.parseColor("#E0FFB340")
+            CapsuleMode.POLISHING -> Color.parseColor("#66E8ECF4")
+            CapsuleMode.SUCCESS -> Color.parseColor("#D922C55E")
+            CapsuleMode.ERROR -> Color.parseColor("#D9FF453A")
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -1601,70 +1646,87 @@ class OverlayDictationService : Service() {
             val fh = h.toFloat()
             if (fw > 0f && fh > 0f) {
                 surfaceShader = LinearGradient(
-                    0f, 0f, fw * 0.35f, fh,
+                    0f, 0f, 0f, fh,
                     intArrayOf(
-                        Color.parseColor("#FC23262D"),
-                        Color.parseColor("#FC14151A"),
-                        Color.parseColor("#FC0C0D10")
+                        Color.parseColor("#FC1F2128"),
+                        Color.parseColor("#FC131419"),
+                        Color.parseColor("#FC0C0D11")
+                    ),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                idleRimShader = LinearGradient(
+                    0f, 0f, 0f, fh,
+                    intArrayOf(
+                        Color.parseColor("#44FFFFFF"),
+                        Color.parseColor("#18FFFFFF"),
+                        Color.parseColor("#24FFFFFF")
                     ),
                     floatArrayOf(0f, 0.48f, 1f),
                     Shader.TileMode.CLAMP
                 )
-                bevelShader = LinearGradient(
-                    0f, 0f, 0f, fh,
-                    intArrayOf(
-                        Color.parseColor("#4DFFFFFF"),
-                        Color.parseColor("#12FFFFFF"),
-                        Color.parseColor("#24FFFFFF")
-                    ),
-                    floatArrayOf(0f, 0.5f, 1f),
-                    Shader.TileMode.CLAMP
-                )
                 sheenShader = LinearGradient(
-                    0f, 0f, 0f, fh * 0.55f,
-                    Color.parseColor("#16FFFFFF"),
+                    0f, 0f, 0f, fh * 0.46f,
+                    Color.parseColor("#14FFFFFF"),
                     Color.TRANSPARENT,
                     Shader.TileMode.CLAMP
                 )
+                rebuildSweepIfNeeded(w, h)
             }
-            rebuildSweep()
             invalidateOutline()
         }
 
-        private fun rebuildSweep() {
-            val cx = width / 2f
-            val cy = height / 2f
-            if (cx <= 0f || cy <= 0f) return
+        private fun rebuildSweepIfNeeded(w: Int, h: Int) {
+            if (lastSweepMode == mode && lastSweepW == w && lastSweepH == h) return
+            lastSweepMode = mode
+            lastSweepW = w
+            lastSweepH = h
+            val cx = w / 2f
+            val cy = h / 2f
+            if (cx <= 0f || cy <= 0f) {
+                sweepShader = null
+                return
+            }
             sweepShader = when (mode) {
+                CapsuleMode.STARTING -> SweepGradient(
+                    cx, cy,
+                    intArrayOf(
+                        Color.parseColor("#24FFFFFF"),
+                        Color.parseColor("#88F0F2F7"),
+                        Color.parseColor("#32FFFFFF"),
+                        Color.parseColor("#24FFFFFF")
+                    ),
+                    floatArrayOf(0f, 0.24f, 0.48f, 1f)
+                )
                 CapsuleMode.RECORDING -> SweepGradient(
                     cx, cy,
                     intArrayOf(
-                        Color.parseColor("#24FF3B30"),
-                        Color.parseColor("#D8FF453A"),
-                        Color.parseColor("#66FFFFFF"),
-                        Color.parseColor("#24FF3B30")
+                        Color.parseColor("#36C93028"),
+                        Color.parseColor("#EBFF453A"),
+                        Color.parseColor("#80FF6961"),
+                        Color.parseColor("#36C93028")
                     ),
-                    floatArrayOf(0f, 0.22f, 0.44f, 1f)
+                    floatArrayOf(0f, 0.22f, 0.46f, 1f)
                 )
                 CapsuleMode.COMMAND -> SweepGradient(
                     cx, cy,
                     intArrayOf(
-                        Color.parseColor("#24FF9F0A"),
-                        Color.parseColor("#E0FFD60A"),
-                        Color.parseColor("#55FFFFFF"),
-                        Color.parseColor("#24FF9F0A")
+                        Color.parseColor("#2ECC7A00"),
+                        Color.parseColor("#EBFFB340"),
+                        Color.parseColor("#75FFD180"),
+                        Color.parseColor("#2ECC7A00")
                     ),
-                    floatArrayOf(0f, 0.22f, 0.44f, 1f)
+                    floatArrayOf(0f, 0.22f, 0.46f, 1f)
                 )
                 CapsuleMode.POLISHING -> SweepGradient(
                     cx, cy,
                     intArrayOf(
-                        Color.parseColor("#1EFFFFFF"),
-                        Color.parseColor("#F2FFFFFF"),
-                        Color.parseColor("#66FF6B5E"),
-                        Color.parseColor("#1EFFFFFF")
+                        Color.parseColor("#20FFFFFF"),
+                        Color.parseColor("#E6F5F6FA"),
+                        Color.parseColor("#55C7CBD4"),
+                        Color.parseColor("#20FFFFFF")
                     ),
-                    floatArrayOf(0f, 0.18f, 0.36f, 1f)
+                    floatArrayOf(0f, 0.18f, 0.40f, 1f)
                 )
                 else -> null
             }
@@ -1675,77 +1737,93 @@ class OverlayDictationService : Service() {
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
+            val now = SystemClock.uptimeMillis()
+            val dt = if (lastFrameMs > 0L) ((now - lastFrameMs) / 1000f).coerceIn(0f, 0.05f) else 0.016f
+            lastFrameMs = now
+
             val radius = h / 2f
             rect.set(0f, 0f, w, h)
             fillPaint.shader = surfaceShader
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
 
-            // Upper glass reflection wash (subtle physical curvature)
+            // Whisper-subtle top glass curvature reflection
             sheenShader?.let { shader ->
                 sheenPaint.shader = shader
                 canvas.drawRoundRect(rect, radius, radius, sheenPaint)
             }
 
             // Smooth tactile press illumination
-            pressedGlow += (pressedTarget - pressedGlow) * 0.35f
+            pressedGlow += (pressedTarget - pressedGlow) * 0.34f
             if (pressedGlow > 0.01f) {
                 sheenPaint.shader = null
-                sheenPaint.color = ColorUtils.setAlphaComponent(Color.WHITE, (pressedGlow * 26).toInt())
+                sheenPaint.color = ColorUtils.setAlphaComponent(Color.WHITE, (pressedGlow * 22).toInt())
                 canvas.drawRoundRect(rect, radius, radius, sheenPaint)
             }
 
-            // Inner specular bevel ring for crisp hardware edge definition
-            val bevelInset = density * 1.6f
-            rect.set(bevelInset, bevelInset, w - bevelInset, h - bevelInset)
-            innerBevelPaint.shader = bevelShader
-            innerBevelPaint.alpha = (180 + pressedGlow * 75).toInt().coerceIn(0, 255)
-            canvas.drawRoundRect(rect, (radius - bevelInset).coerceAtLeast(0f), (radius - bevelInset).coerceAtLeast(0f), innerBevelPaint)
-
-            // Smooth voice loudness envelope for subtle reactive rim thickness
-            val rate = if (targetAmp > smoothedAmp) 0.42f else 0.18f
+            // Smooth voice loudness envelope for subtle reactive border weight
+            val rate = if (targetAmp > smoothedAmp) 0.38f else 0.16f
             smoothedAmp += (targetAmp - smoothedAmp) * rate
 
-            val rimStroke = if (mode == CapsuleMode.RECORDING || mode == CapsuleMode.COMMAND) {
-                density * (1.2f + smoothedAmp * 0.55f)
-            } else {
-                density * (1.0f + pressedGlow * 0.35f)
+            val borderTransitioning = currentBorderColor != targetBorderColor
+            if (borderTransitioning) {
+                currentBorderColor = argbEvaluator.evaluate(0.24f, currentBorderColor, targetBorderColor) as Int
+                if (abs(Color.red(currentBorderColor) - Color.red(targetBorderColor)) <= 2 &&
+                    abs(Color.green(currentBorderColor) - Color.green(targetBorderColor)) <= 2 &&
+                    abs(Color.blue(currentBorderColor) - Color.blue(targetBorderColor)) <= 2 &&
+                    abs(Color.alpha(currentBorderColor) - Color.alpha(targetBorderColor)) <= 2
+                ) {
+                    currentBorderColor = targetBorderColor
+                }
+            }
+
+            val rimStroke = when (mode) {
+                CapsuleMode.RECORDING, CapsuleMode.COMMAND -> density * (1.15f + smoothedAmp * 0.45f)
+                CapsuleMode.SUCCESS, CapsuleMode.ERROR -> density * 1.15f
+                else -> density * (1.0f + pressedGlow * 0.25f)
             }
             rimPaint.strokeWidth = rimStroke
             val inset = rimStroke / 2f
             rect.set(inset, inset, w - inset, h - inset)
 
+            // Keep sweep centered accurately even on every frame of orb <-> pill morphing.
+            rebuildSweepIfNeeded(width, height)
             val activeSweep = sweepShader
             if (animated && activeSweep != null) {
-                val timeSec = SystemClock.uptimeMillis() / 1000.0
                 val speed = when (mode) {
-                    CapsuleMode.POLISHING -> 240.0
-                    CapsuleMode.RECORDING, CapsuleMode.COMMAND -> 115.0 + smoothedAmp * 85.0
-                    else -> 0.0
+                    CapsuleMode.STARTING -> 95f
+                    CapsuleMode.POLISHING -> 150f
+                    CapsuleMode.RECORDING, CapsuleMode.COMMAND -> 78f + smoothedAmp * 68f
+                    else -> 0f
                 }
-                val degrees = ((timeSec * speed) % 360.0).toFloat()
-                sweepMatrix.setRotate(degrees, w / 2f, h / 2f)
+                phaseDeg = (phaseDeg + dt * speed) % 360f
+                sweepMatrix.setRotate(phaseDeg, w / 2f, h / 2f)
                 activeSweep.setLocalMatrix(sweepMatrix)
                 rimPaint.shader = activeSweep
+                rimPaint.alpha = 255
+            } else if (mode == CapsuleMode.IDLE && !borderTransitioning && idleRimShader != null) {
+                // Single crisp titanium top-lit rim when resting at idle
+                rimPaint.shader = idleRimShader
+                rimPaint.alpha = (210 + pressedGlow * 45).toInt().coerceIn(0, 255)
             } else {
                 rimPaint.shader = null
-                rimPaint.color = when (mode) {
-                    CapsuleMode.SUCCESS -> Color.parseColor("#B822C55E")
-                    CapsuleMode.ERROR -> Color.parseColor("#B8FF3B30")
-                    CapsuleMode.COMMAND -> Color.parseColor("#C8FF9F0A")
-                    else -> ColorUtils.setAlphaComponent(
-                        Color.WHITE,
-                        (56 + pressedGlow * 68).toInt().coerceIn(0, 255)
-                    )
-                }
+                rimPaint.color = currentBorderColor
+                rimPaint.alpha = Color.alpha(currentBorderColor)
             }
 
             canvas.drawRoundRect(rect, radius - inset, radius - inset, rimPaint)
 
             val needsMoreFrames = (animated && activeSweep != null) ||
-                abs(pressedTarget - pressedGlow) > 0.01f
-            if (needsMoreFrames && isAttachedToWindow) {
+                abs(pressedTarget - pressedGlow) > 0.01f ||
+                borderTransitioning
+            if (needsMoreFrames && isAttachedToWindow && visibility == View.VISIBLE) {
                 postInvalidateOnAnimation()
+            } else if (!needsMoreFrames) {
+                lastFrameMs = 0L
             }
+        }
+
+        private companion object {
+            val IDLE_RIM_BASE = Color.parseColor("#38FFFFFF")
         }
     }
 
@@ -1778,16 +1856,16 @@ class OverlayDictationService : Service() {
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
             val count = baseHeights.size
-            val gap = w * 0.11f
+            val gap = w * 0.115f
             val barW = (w - gap * (count - 1)) / count
             val r = barW / 2f
             val t = SystemClock.uptimeMillis() / 1000.0
 
             for (i in 0 until count) {
                 val wave = if (running) {
-                    val primary = sin(t * 2.9 + i * 0.85).toFloat()
-                    val harmonic = sin(t * 1.4 - i * 0.45).toFloat()
-                    0.80f + 0.14f * primary + 0.06f * harmonic
+                    val primary = sin(t * 2.5 + i * 0.85).toFloat()
+                    val harmonic = sin(t * 1.2 - i * 0.45).toFloat()
+                    0.82f + 0.12f * primary + 0.06f * harmonic
                 } else {
                     1f
                 }
@@ -1811,7 +1889,7 @@ class OverlayDictationService : Service() {
     }
 
     /**
-     * Crisp pulsing live recording dot (instant visual cue the instant you tap!).
+     * Crisp pulsing live recording dot (instant visual cue the instant the mic opens).
      */
     private class LiveRecordDotView(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -1826,7 +1904,7 @@ class OverlayDictationService : Service() {
         fun setRunning(isRunning: Boolean) {
             if (running == isRunning) return
             running = isRunning
-            if (running && isAttachedToWindow) {
+            if (running && isAttachedToWindow && visibility == View.VISIBLE) {
                 postInvalidateOnAnimation()
             }
         }
@@ -1834,27 +1912,27 @@ class OverlayDictationService : Service() {
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
-            val baseR = minOf(width, height) * 0.36f
+            val baseR = minOf(width, height) * 0.35f
             val t = SystemClock.uptimeMillis() / 1000.0
-            val pulse = if (running) (sin(t * 5.2) * 0.5 + 0.5).toFloat() else 0f
+            val pulse = if (running) (sin(t * 4.8) * 0.5 + 0.5).toFloat() else 0f
 
-            // Subtle outer pulse ring (razor-thin soft ring, zero chunky glow!)
+            // Razor-thin soft breathing ring
             if (running) {
-                paint.color = ColorUtils.setAlphaComponent(dotColor, (110 * (1f - pulse)).toInt())
-                canvas.drawCircle(cx, cy, baseR * (1f + pulse * 0.55f), paint)
+                paint.color = ColorUtils.setAlphaComponent(dotColor, (95 * (1f - pulse)).toInt())
+                canvas.drawCircle(cx, cy, baseR * (1f + pulse * 0.50f), paint)
             }
             paint.color = dotColor
             canvas.drawCircle(cx, cy, baseR, paint)
 
-            if (running && isAttachedToWindow) {
+            if (running && isAttachedToWindow && visibility == View.VISIBLE) {
                 postInvalidateOnAnimation()
             }
         }
     }
 
     /**
-     * Energetic, super-crisp 9-bar equalizer that moves immediately on tap and bounces dynamically
-     * with real speech loudness (zero blurry cutout halos!).
+     * Crisp 9-bar equalizer that blooms cleanly from idle and bounces dynamically
+     * with real speech loudness (zero leftover heights or hidden-view redraws).
      */
     private class DynamicWaveView(context: Context) : View(context) {
         enum class Mode { OFF, RECORDING, THINKING }
@@ -1862,27 +1940,31 @@ class OverlayDictationService : Service() {
         private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val barRect = RectF()
         private val weights = floatArrayOf(0.42f, 0.68f, 0.90f, 1.0f, 0.85f, 0.96f, 0.78f, 0.58f, 0.38f)
-        private val heights = FloatArray(9) { 0.25f }
+        private val heights = FloatArray(9) { 0.20f }
         private var targetAmplitude = 0f
         private var barColor = COLOR_RED
         private var mode = Mode.OFF
 
         fun setBarColor(color: Int) {
             barColor = color
-            if (mode != Mode.OFF) invalidate()
+            if (mode != Mode.OFF && visibility == View.VISIBLE) invalidate()
         }
 
         fun setAmplitude(level: Float) {
             targetAmplitude = level.coerceIn(0f, 1f)
-            if (mode == Mode.RECORDING && isAttachedToWindow) {
+            if (mode == Mode.RECORDING && isAttachedToWindow && visibility == View.VISIBLE) {
                 postInvalidateOnAnimation()
             }
         }
 
         fun setMode(newMode: Mode) {
             if (mode == newMode) return
+            if (mode == Mode.OFF && newMode != Mode.OFF) {
+                heights.fill(0.18f)
+                targetAmplitude = 0f
+            }
             mode = newMode
-            if (mode != Mode.OFF && isAttachedToWindow) {
+            if (mode != Mode.OFF && isAttachedToWindow && visibility == View.VISIBLE) {
                 postInvalidateOnAnimation()
             }
         }
@@ -1894,56 +1976,54 @@ class OverlayDictationService : Service() {
             if (w <= 0f || h <= 0f) return
 
             val count = heights.size
-            val gap = w * 0.068f
+            val gap = w * 0.072f
             val barW = (w - gap * (count - 1)) / count
             val r = barW / 2f
             val minBar = h * 0.20f
-            val maxBar = h * 0.96f
+            val maxBar = h * 0.94f
             val t = SystemClock.uptimeMillis() / 1000.0
 
             for (i in 0 until count) {
                 val target = when (mode) {
                     Mode.RECORDING -> {
-                        // Lively organic idle wave so it NEVER looks dead on tap, amplified hard by speech!
-                        val livingWave = (sin(t * 9.5 + i * 0.95) * 0.5 + 0.5).toFloat()
-                        val fastHarmonic = (sin(t * 17.0 - i * 1.45) * 0.5 + 0.5).toFloat()
-                        val base = 0.16f + livingWave * 0.22f
-                        val voice = targetAmplitude * (0.55f + fastHarmonic * 0.45f) * 0.72f
+                        val livingWave = (sin(t * 8.6 + i * 0.92) * 0.5 + 0.5).toFloat()
+                        val fastHarmonic = (sin(t * 15.5 - i * 1.40) * 0.5 + 0.5).toFloat()
+                        val base = 0.16f + livingWave * 0.20f
+                        val voice = targetAmplitude * (0.58f + fastHarmonic * 0.42f) * 0.74f
                         ((base + voice) * weights[i]).coerceIn(0.18f, 1f)
                     }
                     Mode.THINKING -> {
-                        val ripple = (sin(t * 7.5 - i * 0.65) * 0.5 + 0.5).toFloat()
-                        0.22f + ripple * 0.58f * weights[i]
+                        val ripple = (sin(t * 6.8 - i * 0.65) * 0.5 + 0.5).toFloat()
+                        0.22f + ripple * 0.54f * weights[i]
                     }
                     Mode.OFF -> 0.18f
                 }
 
-                val rate = if (target > heights[i]) 0.48f else 0.24f
+                val rate = if (target > heights[i]) 0.46f else 0.22f
                 heights[i] += (target - heights[i]) * rate
 
                 val barH = max(minBar, heights[i] * maxBar)
                 val left = i * (barW + gap)
                 val top = (h - barH) / 2f
 
-                // Crisp white/accent blend — center loud peaks brighten smoothly!
                 barPaint.color = if (mode == Mode.RECORDING) {
-                    val whiteMix = (heights[i] * 0.35f).coerceIn(0f, 0.35f)
+                    val whiteMix = (heights[i] * 0.28f).coerceIn(0f, 0.28f)
                     ColorUtils.blendARGB(barColor, COLOR_WHITE, whiteMix)
                 } else {
-                    ColorUtils.setAlphaComponent(COLOR_WHITE, (130 + heights[i] * 125).toInt().coerceIn(0, 255))
+                    ColorUtils.setAlphaComponent(COLOR_WHITE, (125 + heights[i] * 125).toInt().coerceIn(0, 255))
                 }
                 barRect.set(left, top, left + barW, top + barH)
                 canvas.drawRoundRect(barRect, r, r, barPaint)
             }
 
-            if (isAttachedToWindow) {
+            if (isAttachedToWindow && visibility == View.VISIBLE) {
                 postInvalidateOnAnimation()
             }
         }
     }
 
     /**
-     * Crisp self-drawing checkmark (emerald) or error alert (studio red).
+     * Crisp self-drawing checkmark (emerald) or error alert (studio crimson) — starts at progress=0f.
      */
     private class ResultGlyphView(context: Context) : View(context) {
         private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -1957,7 +2037,7 @@ class OverlayDictationService : Service() {
         private val fullPath = Path()
         private val drawnPath = Path()
         private val measure = PathMeasure()
-        private var progress = 1f
+        private var progress = 0f
         private var isSuccess = true
         private var animator: ValueAnimator? = null
 
@@ -1965,9 +2045,11 @@ class OverlayDictationService : Service() {
             isSuccess = success
             circlePaint.color = if (success) COLOR_SUCCESS else COLOR_RED
             animator?.cancel()
+            progress = 0f
+            invalidate()
             animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 260L
-                interpolator = DecelerateInterpolator(2f)
+                duration = 250L
+                interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
                 addUpdateListener { anim ->
                     progress = anim.animatedValue as Float
                     invalidate()
@@ -2008,7 +2090,7 @@ class OverlayDictationService : Service() {
     }
 
     /**
-     * Clean matte-carbon circular dismiss target with hardware shadow (turns studio red on hover).
+     * Clean matte-obsidian circular dismiss target with hardware shadow (turns studio crimson on hover).
      */
     private class DismissTargetView(context: Context) : View(context) {
         private val density = context.resources.displayMetrics.density
@@ -2030,10 +2112,10 @@ class OverlayDictationService : Service() {
             active = isActive
             animate().cancel()
             animate()
-                .scaleX(if (active) 1.16f else 1f)
-                .scaleY(if (active) 1.16f else 1f)
+                .scaleX(if (active) 1.14f else 1f)
+                .scaleY(if (active) 1.14f else 1f)
                 .setDuration(170L)
-                .setInterpolator(OvershootInterpolator(1.3f))
+                .setInterpolator(OvershootInterpolator(1.2f))
                 .start()
             invalidate()
         }
@@ -2042,8 +2124,8 @@ class OverlayDictationService : Service() {
             val cx = width / 2f
             val cy = height / 2f
             val r = minOf(width, height) / 2f
-            bgPaint.color = if (active) COLOR_RED else Color.parseColor("#FA121216")
-            strokePaint.color = if (active) Color.parseColor("#88FFFFFF") else Color.parseColor("#30FFFFFF")
+            bgPaint.color = if (active) COLOR_RED else Color.parseColor("#FA131419")
+            strokePaint.color = if (active) Color.parseColor("#70FFFFFF") else Color.parseColor("#34FFFFFF")
             canvas.drawCircle(cx, cy, r, bgPaint)
             canvas.drawCircle(cx, cy, r - strokePaint.strokeWidth / 2f, strokePaint)
 
@@ -2064,7 +2146,7 @@ class OverlayDictationService : Service() {
         private const val HIDE_DEBOUNCE_MS = 280L
         private const val LONG_PRESS_MS = 500L
         private const val STARTING_TIMEOUT_MS = 4_000L
-        private const val SNAP_DURATION_MS = 250L
+        private const val SNAP_DURATION_MS = 230L
         private const val KEYBOARD_SHIFT_MS = 180L
         private const val FEEDBACK_HOLD_MS = 1_450L
         private const val FEEDBACK_ERROR_HOLD_MS = 2_400L
@@ -2072,9 +2154,9 @@ class OverlayDictationService : Service() {
         private const val UNDO_HOLD_MS = 5_000L
         private const val UNDO_CONFIRM_HOLD_MS = 1_200L
 
-        private const val ORB_SIZE_DP = 48
-        private const val PILL_HEIGHT_DP = 44
-        private const val SHADOW_PAD_DP = 10
+        private const val ORB_SIZE_DP = 46
+        private const val PILL_HEIGHT_DP = 46
+        private const val SHADOW_PAD_DP = 14
         private const val VERTICAL_MARGIN_DP = 12
         private const val KEYBOARD_GAP_DP = 12
         private const val DISMISS_SIZE_DP = 52
@@ -2086,11 +2168,12 @@ class OverlayDictationService : Service() {
         const val ACTION_STOP = "com.flowvoice.app.action.STOP_OVERLAY"
         const val ACTION_REFRESH_MODE = "com.flowvoice.app.action.REFRESH_MODE"
 
-        private val COLOR_WHITE = Color.parseColor("#FFFFFFFF")
-        private val COLOR_WHITE_MUTED = Color.parseColor("#B0FFFFFF")
-        private val COLOR_TEXT_MUTED = Color.parseColor("#FF9898A2")
-        private val COLOR_RED = Color.parseColor("#FFFF3B30")
-        private val COLOR_AMBER = Color.parseColor("#FFFF9F0A")
+        private val COLOR_WHITE = Color.parseColor("#FFF8F9FA")
+        private val COLOR_WHITE_SOFT = Color.parseColor("#FFDCE0E6")
+        private val COLOR_WHITE_MUTED = Color.parseColor("#B8C4CBD4")
+        private val COLOR_TEXT_MUTED = Color.parseColor("#FF9EA0AA")
+        private val COLOR_RED = Color.parseColor("#FFFF453A")
+        private val COLOR_AMBER = Color.parseColor("#FFFFB340")
         private val COLOR_SUCCESS = Color.parseColor("#FF22C55E")
 
         private val _isRunning = MutableStateFlow(false)

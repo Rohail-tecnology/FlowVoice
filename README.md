@@ -7,7 +7,7 @@
 Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. FlowVoice cleans up fillers, fixes self-corrections, switches tone per app, and inserts ready-to-send text right at your cursor.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.5.9-111111?style=flat-square" alt="Version v0.5.9" />
+  <img src="https://img.shields.io/badge/version-v0.5.10-111111?style=flat-square" alt="Version v0.5.10" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-1F883D?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Compose%20%26%20M3-18181B?style=flat-square" alt="Kotlin Jetpack Compose" />
   <img src="https://img.shields.io/badge/APK-1.65%20MB%20R8-FF3B30?style=flat-square" alt="1.65 MB R8 APK" />
@@ -15,7 +15,7 @@ Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. FlowVoice clea
 </p>
 
 <p>
-  <a href="https://github.com/Rohail-tecnology/FlowVoice/releases/latest"><strong>Download APK (v0.5.9)</strong></a>
+  <a href="https://github.com/Rohail-tecnology/FlowVoice/releases/latest"><strong>Download APK (v0.5.10)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/Rohail-tecnology/FlowVoice/raw/media/FlowVoice-Ad-v2.mp4">Watch 16:9 Film (1080p60)</a>
   &nbsp;·&nbsp;
@@ -69,22 +69,22 @@ Most AI dictation apps charge **$8–$15/month**, lock you into an account, and 
 
 ## Download Latest APK
 
-- **Latest Release:** [**FlowVoice `v0.5.9`**](https://github.com/Rohail-tecnology/FlowVoice/releases/latest)
-- **Direct APK file:** [**`FlowVoice-v0.5.9.apk` (1.65 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.9.apk)
+- **Latest Release:** [**FlowVoice `v0.5.10`**](https://github.com/Rohail-tecnology/FlowVoice/releases/latest)
+- **Direct APK file:** [**`FlowVoice-v0.5.10.apk` (1.65 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.10.apk)
 
 | Detail | Value |
 | --- | --- |
-| Version | `0.5.9` (`versionCode 18`) |
+| Version | `0.5.10` (`versionCode 19`) |
 | Compatibility | Android 8.0+ (`minSdk 26`, `targetSdk 35`) |
 | Packaging | R8 full-mode · `16 KB` page-size aligned · RSA-4096 (`v2` + `v3`) |
 | Signing cert SHA-256 | `39051041a7fbb58c8a224b4dc470ceeb7775a474b21d8cf4bae9dd20fde0ecdf` |
-| APK file SHA-256 | `2e76c22a7c952f377c09affdf49a80ad5c6b1f3a057245b3019be08c4a4e33e3` |
+| APK file SHA-256 | `7ec3c662d9847f567a8c6d02f7877be0852115a8fd091bf55ebe880832dec06e` |
 
 ---
 
 ## 2-Minute Setup
 
-1. Install **`FlowVoice-v0.5.9.apk`** (allow *Install unknown apps* if prompted).
+1. Install **`FlowVoice-v0.5.10.apk`** (allow *Install unknown apps* if prompted).
 2. Create a free API key at [console.groq.com/keys](https://console.groq.com/keys) (starts with `gsk_`).
 3. Launch FlowVoice — the **3-step setup guide** configures your language/tone, verifies your key, runs a live sandbox test, and then unlocks **Display over apps** + **Accessibility**.
 4. Tap **Enable floating pill** (or add the **FlowVoice** Quick Settings tile).
@@ -182,7 +182,8 @@ app/src/
 
 | Version | Highlights |
 | --- | --- |
-| **`v0.5.9`** | Fixed Hindi/English flipping & Hinglish meaning errors: English-only now blocks leaked Hindi/Urdu/Indic background music, smart `whisper-large-v3` + `language="hi"` retry on Urdu/misfired Hinglish detection, medium-effort Devanagari/Urdu→Hinglish transliteration with strict English preservation, and clearer language labels |
+| **`v0.5.10`** | Studio-hardware floating pill polish: single calibrated border per state (removed clashing double bevel ring), distinct `STARTING` border, cross-faded colors & continuous rotation centered during morphing, locked `46dp` height (zero vertical jump), magnetic edge snap without bounce glitch, `14dp` unclipped shadow padding, hidden-view animation guards, and optimized `2.44 MB` launch preview GIF |
+| `v0.5.9` | Fixed Hindi/English flipping & Hinglish meaning errors: English-only now blocks leaked Hindi/Urdu/Indic background music, smart `whisper-large-v3` + `language="hi"` retry on Urdu/misfired Hinglish detection, medium-effort Devanagari/Urdu→Hinglish transliteration with strict English preservation, and clearer language labels |
 | `v0.5.8` | Pre-publish quality & reliability audit: word-boundary tone detection, safer Urdu/Hindi/music filtering, odd-byte WAV normalization fix, serialized start/stop chimes, field-scoped Undo & clipboard clear fix, RTL/status-bar pill positioning & touch-race fixes, atomic onboarding key verification, async MediaPlayer cleanup, and regression tests |
 | `v0.5.7` | `Prompt` mode + Antigravity/AI detection (native & browser window title), music & foreign-script hallucination guard, single-pass no-selection Command Mode + WebView fallback, `"X and X"` stutter & hyphen cleanup |
 | `v0.5.6` | Acoustic Aperture icon + Material You monochrome icon, 3-step progressive onboarding, `5s Undo` pill chip, synthesized start/stop clicks, selected-span Command Mode, auto-learned dictionary chips, opt-in 24h local replay, JVM unit tests |
