@@ -84,7 +84,7 @@ fun HistoryScreen(
     onAddDictionaryTerm: (String) -> Unit,
     onDelete: (Long) -> Unit,
     onClearAll: () -> Unit,
-    onEditSave: (Long, String, String) -> Unit,
+    onEditSave: (Long, String, String, String) -> Unit,
     onRepolish: (Transcript, ToneMode) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -390,7 +390,8 @@ fun HistoryScreen(
                     Button(
                         onClick = {
                             val saveLabel = if (showingRaw) "Raw" else item.toneLabel
-                            onEditSave(item.id, draft, saveLabel)
+                            val originalBase = if (showingRaw) item.rawText.orEmpty() else item.text
+                            onEditSave(item.id, draft, saveLabel, originalBase)
                             editingItem = null
                         },
                         enabled = draft.isNotBlank(),

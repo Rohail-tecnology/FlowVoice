@@ -279,7 +279,62 @@ class FlowVoiceCoreTest {
         // Language prompt hints are explicit for English, Hindi, and Auto.
         assertTrue(DictationSettings(languageCode = "en").languagePromptHint()?.contains("ONLY clean English") == true)
         assertTrue(DictationSettings(languageCode = "hi").languagePromptHint()?.contains("Devanagari") == true)
-        assertTrue(DictationSettings(languageCode = "").languagePromptHint()?.contains("never translate") == true)
+        assertTrue(DictationSettings(languageCode = "").languagePromptHint()?.contains("NEVER rewrite English") == true)
         assertNull(DictationSettings(languageCode = "hinglish").languagePromptHint())
+    }
+
+    @Test
+    fun englishOnly_blocksRomanHinglishLeaksWithoutHurtingEnglish() {
+        assertTrue(SttHallucinationGuard.isDominantRomanHinglish("Yeh bahut bura hai aapko check karna hoga"))
+        assertTrue(SttHallucinationGuard.hasUnexpectedScript("Yeh WhatsApp pe baat karte waqt hua", setOf("en")))
+        assertEquals("", SttHallucinationGuard.scrubStandalone("Yeh bahut bura hai", setOf("en")))
+        assertFalse(SttHallucinationGuard.isDominantRomanHinglish("Please preserve all original instructions and context"))
+        assertFalse(SttHallucinationGuard.hasUnexpectedScript("My friend said bahut good today", setOf("en")))
+        // Hinglish mode preserves Roman Hinglish intact.
+        assertFalse(SttHallucinationGuard.hasUnexpectedScript("Yeh WhatsApp pe baat karte waqt hua", setOf("hinglish")))
+    }
+
+    @Test
+    fun formattingHint_explicitlyPreservesPrecedingInstructions() {
+        val client = GroqTextCleanupClient(OkHttpClient())
+        val hint = client.detectFormattingHint("Refactor the app first keep the header second add reset third test dark mode")
+        assertTrue(hint?.contains("KEEP EVERY preceding instruction") == true)
+    }
+
+    @Test
+    fun correctionLearner_extractsSafeFixesAndFeedsWhisperPrompt() {
+        val fix = com.flowvoice.app.domain.model.CorrectionLearner.extractCorrection(
+            original = "Please check the padding in this sentence.",
+            edited = "Please check the wording in this sentence."
+        )
+        assertEquals("padding", fix?.trigger)
+        assertEquals("wording", fix?.replacement)
+
+        // Blocks emails, long numbers/OTPs, and broad sentence rewrites.
+        assertNull(
+            com.flowvoice.app.domain.model.CorrectionLearner.extractCorrection(
+                original = "Email me at old@example.com today",
+                edited = "Email me at new@example.com today"
+            )
+        )
+        assertNull(
+            com.flowvoice.app.domain.model.CorrectionLearner.extractCorrection(
+                original = "Code is 123456 now",
+                edited = "Code is 654321 now"
+            )
+        )
+        assertNull(
+            com.flowvoice.app.domain.model.CorrectionLearner.extractCorrection(
+                original = "one two three four five six",
+                edited = "alpha beta gamma delta epsilon zeta"
+            )
+        )
+
+        val settings = DictationSettings(
+            advancedLearningEnabled = true,
+            personalDictionary = "Rohail"
+        ).let { it.copy(learnedCorrections = it.mergingCorrections(listOf(fix!!))) }
+        assertTrue(settings.buildWhisperPrompt()?.contains("wording") == true)
+        assertTrue(settings.buildWhisperPrompt()?.contains("Rohail") == true)
     }
 }

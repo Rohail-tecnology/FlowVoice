@@ -125,7 +125,9 @@ class SecureKeyStore @Inject constructor(
         smartPerAppTone = prefs.getBoolean(KEY_SMART_PER_APP, true),
         commandModeEnabled = prefs.getBoolean(KEY_COMMAND_MODE, false),
         soundCuesEnabled = prefs.getBoolean(KEY_SOUND_CUES, false),
-        localAudioReplayEnabled = prefs.getBoolean(KEY_LOCAL_AUDIO_REPLAY, false)
+        localAudioReplayEnabled = prefs.getBoolean(KEY_LOCAL_AUDIO_REPLAY, false),
+        advancedLearningEnabled = prefs.getBoolean(KEY_ADVANCED_LEARNING, true),
+        learnedCorrections = prefs.getString(KEY_LEARNED_CORRECTIONS, "").orEmpty()
     )
 
     fun saveSettings(settings: DictationSettings) {
@@ -145,6 +147,8 @@ class SecureKeyStore @Inject constructor(
             .putBoolean(KEY_COMMAND_MODE, settings.commandModeEnabled)
             .putBoolean(KEY_SOUND_CUES, settings.soundCuesEnabled)
             .putBoolean(KEY_LOCAL_AUDIO_REPLAY, settings.localAudioReplayEnabled)
+            .putBoolean(KEY_ADVANCED_LEARNING, settings.advancedLearningEnabled)
+            .putString(KEY_LEARNED_CORRECTIONS, settings.learnedCorrections.trim())
             .apply()
     }
 
@@ -221,6 +225,8 @@ class SecureKeyStore @Inject constructor(
         const val KEY_COMMAND_MODE = "command_mode"
         const val KEY_SOUND_CUES = "sound_cues_enabled"
         const val KEY_LOCAL_AUDIO_REPLAY = "local_audio_replay_enabled"
+        const val KEY_ADVANCED_LEARNING = "advanced_learning_enabled"
+        const val KEY_LEARNED_CORRECTIONS = "learned_corrections_text"
         const val KEY_ONBOARDING_DONE = "onboarding_completed"
         const val KEY_INSERTED_OUTSIDE_APP = "inserted_outside_app"
     }

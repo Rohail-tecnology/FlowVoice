@@ -341,8 +341,27 @@ class DictationViewModel @Inject constructor(
         }
     }
 
-    fun updateTranscriptText(id: Long, newText: String, toneLabel: String) {
+    fun updateTranscriptText(
+        id: Long,
+        newText: String,
+        toneLabel: String,
+        originalText: String? = null,
+        onLearned: ((String) -> Unit)? = null
+    ) {
         if (newText.isBlank()) return
+        val current = _uiState.value.settings
+        if (current.advancedLearningEnabled && !originalText.isNullOrBlank()) {
+            val correction = com.flowvoice.app.domain.model.CorrectionLearner.extractCorrection(
+                original = originalText,
+                edited = newText,
+                existingRules = current.learnedCorrectionRules()
+            )
+            if (correction != null) {
+                val merged = current.mergingCorrections(listOf(correction))
+                updateSettings { it.copy(learnedCorrections = merged) }
+                onLearned?.invoke("${correction.trigger} → ${correction.replacement}")
+            }
+        }
         viewModelScope.launch {
             repository.updateTranscriptText(id, newText, toneLabel)
         }
@@ -362,6 +381,8 @@ class DictationViewModel @Inject constructor(
     fun updateSmartPerAppTone(enabled: Boolean) = updateSettings { it.copy(smartPerAppTone = enabled) }
     fun updateCommandMode(enabled: Boolean) = updateSettings { it.copy(commandModeEnabled = enabled) }
     fun updateSoundCues(enabled: Boolean) = updateSettings { it.copy(soundCuesEnabled = enabled) }
+    fun updateAdvancedLearning(enabled: Boolean) = updateSettings { it.copy(advancedLearningEnabled = enabled) }
+    fun clearLearnedCorrections() = updateSettings { it.copy(learnedCorrections = "") }
     fun updateLocalAudioReplay(enabled: Boolean) {
         updateSettings { it.copy(localAudioReplayEnabled = enabled) }
         if (!enabled) {

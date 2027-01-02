@@ -86,11 +86,11 @@ enum class ToneMode(
     val label: String,
     val description: String
 ) {
-    EXACT("exact", "Exact", "Raw Whisper output — skips LLM rewriting"),
-    CLEAN("clean", "Clean", "Removes fillers, fixes self-corrections & punctuation"),
-    CASUAL("casual", "Casual", "Natural, friendly tone for WhatsApp & chat"),
-    PROFESSIONAL("professional", "Work", "Polished clarity for emails & work"),
-    PROMPT("prompt", "Prompt", "Structured, crisp prompts for AI assistants & coding"),
+    EXACT("exact", "Exact", "Raw Whisper output — skips LLM rewriting (unless Hinglish script conversion is needed)"),
+    CLEAN("clean", "Clean", "Removes fillers, fixes self-corrections & punctuation while keeping your exact words"),
+    CASUAL("casual", "Casual", "Natural chat phrasing for WhatsApp — keeps your exact meaning and language"),
+    PROFESSIONAL("professional", "Work", "Polished clarity for emails & workplace messages"),
+    PROMPT("prompt", "Prompt", "Keeps all instructions & context intact, formats lists cleanly for AI & coding"),
     CUSTOM("custom", "Custom", "Runs your own AI formatting instruction");
 
     companion object {
@@ -315,7 +315,9 @@ data class DictationSettings(
     val smartPerAppTone: Boolean = true,
     val commandModeEnabled: Boolean = false,
     val soundCuesEnabled: Boolean = false,
-    val localAudioReplayEnabled: Boolean = false
+    val localAudioReplayEnabled: Boolean = false,
+    val advancedLearningEnabled: Boolean = true,
+    val learnedCorrections: String = ""
 ) {
     fun selectedLanguageCodes(): Set<String> = languageCode
         .split(',')
@@ -364,12 +366,12 @@ data class DictationSettings(
         val codes = selectedLanguageCodes()
         if (isHinglish) return null
         if (codes.isEmpty()) {
-            return "Preserve the speaker's actual spoken language accurately — never translate English to Hindi or Hindi to English. Drop stray background-music lyrics in another language. If Hindi is mistakenly written in Urdu/Arabic script, write it cleanly in Devanagari."
+            return "Follow the exact language the speaker actually uses — keep English in clean standard English, Hindi in Devanagari (or natural Roman Hinglish only if the speaker mixed Hindi and English), and NEVER rewrite English sentences into Hinglish or translate between languages. Drop stray background-music lyrics in another language. If Hindi is mistakenly written in Urdu/Arabic script, write it cleanly in Devanagari."
         }
         if (codes.size == 1) {
             return when (codes.first()) {
                 "en" ->
-                    "Output ONLY clean English in Latin script. Never output Hindi, Devanagari, or Urdu words or translations. Drop any stray non-English background-music lyrics."
+                    "Output ONLY clean English in Latin script. Never output Hindi, Devanagari, Urdu, or Romanized Hinglish words (like 'yeh', 'hai', 'nahi', 'kya', 'bahut', 'waqt', 'raha') — if stray Hindi/Hinglish words leaked from background audio into English speech, DROP them instead of keeping or translating them."
                 "hi" ->
                     "Output natural Hindi in Devanagari script (never Urdu or Arabic script). Keep English brand names, app names, and technical terms accurately spelled."
                 else -> {
@@ -386,10 +388,17 @@ data class DictationSettings(
 
     /**
      * Builds a concise vocabulary hint for Whisper (max 224 tokens per Groq docs).
+     * Includes personal dictionary terms plus target spellings from Advanced learning.
      * Stops on whole-term boundaries so partial words never bias transcription.
      */
     fun buildWhisperPrompt(): String? {
-        val terms = personalDictionaryList()
+        val learnedTerms = if (advancedLearningEnabled) {
+            learnedCorrectionRules().map { it.replacement }.filter { it.length <= 24 }
+        } else {
+            emptyList()
+        }
+        val terms = (personalDictionaryList() + learnedTerms)
+            .distinctBy { it.lowercase(Locale.ROOT) }
         if (terms.isEmpty()) return null
         val builder = StringBuilder()
         for (term in terms) {
@@ -408,29 +417,37 @@ data class DictationSettings(
         .distinct()
 
     /** Parses lines formatted as `trigger => replacement` or `trigger -> replacement` using earliest separator. */
-    fun snippetRules(): List<SnippetRule> = snippetsText
-        .lineSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .mapNotNull { line ->
-            val fatIdx = line.indexOf("=>")
-            val thinIdx = line.indexOf("->")
-            val sep = when {
-                fatIdx >= 0 && thinIdx >= 0 -> if (fatIdx < thinIdx) "=>" else "->"
-                fatIdx >= 0 -> "=>"
-                thinIdx >= 0 -> "->"
-                else -> return@mapNotNull null
-            }
-            val trigger = line.substringBefore(sep).trim().take(MAX_SNIPPET_TRIGGER_CHARS)
-            val replacement = line.substringAfter(sep).trim().take(MAX_SNIPPET_REPLACEMENT_CHARS)
-            if (trigger.isNotEmpty() && replacement.isNotEmpty()) {
-                SnippetRule(trigger, replacement)
-            } else {
-                null
-            }
+    fun snippetRules(): List<SnippetRule> = parseRules(
+        raw = snippetsText,
+        maxRules = MAX_SNIPPET_RULES,
+        maxTriggerChars = MAX_SNIPPET_TRIGGER_CHARS,
+        maxReplacementChars = MAX_SNIPPET_REPLACEMENT_CHARS
+    )
+
+    fun learnedCorrectionRules(): List<SnippetRule> = parseRules(
+        raw = learnedCorrections,
+        maxRules = MAX_LEARNED_CORRECTIONS,
+        maxTriggerChars = MAX_CORRECTION_CHARS,
+        maxReplacementChars = MAX_CORRECTION_CHARS
+    )
+
+    /** Merges newly learned correction pairs, updating duplicates and keeping the newest 60. */
+    fun mergingCorrections(newRules: List<SnippetRule>): String {
+        if (newRules.isEmpty()) return learnedCorrections
+        val merged = LinkedHashMap<String, SnippetRule>()
+        for (rule in learnedCorrectionRules()) {
+            merged[rule.trigger.lowercase(Locale.ROOT)] = rule
         }
-        .take(MAX_SNIPPET_RULES)
-        .toList()
+        for (rule in newRules) {
+            val key = rule.trigger.lowercase(Locale.ROOT)
+            merged.remove(key)
+            merged[key] = rule
+        }
+        return merged.values
+            .toList()
+            .takeLast(MAX_LEARNED_CORRECTIONS)
+            .joinToString("\n") { "${it.trigger} => ${it.replacement}" }
+    }
 
     /**
      * Single-pass case-insensitive Unicode-boundary snippet replacement.
@@ -462,6 +479,37 @@ data class DictationSettings(
         private const val MAX_SNIPPET_TRIGGER_CHARS = 80
         private const val MAX_SNIPPET_REPLACEMENT_CHARS = 500
         private const val MAX_SNIPPET_OUTPUT_CHARS = 50_000
+        private const val MAX_LEARNED_CORRECTIONS = 60
+        private const val MAX_CORRECTION_CHARS = 48
+
+        private fun parseRules(
+            raw: String,
+            maxRules: Int,
+            maxTriggerChars: Int,
+            maxReplacementChars: Int
+        ): List<SnippetRule> = raw
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { line ->
+                val fatIdx = line.indexOf("=>")
+                val thinIdx = line.indexOf("->")
+                val sep = when {
+                    fatIdx >= 0 && thinIdx >= 0 -> if (fatIdx < thinIdx) "=>" else "->"
+                    fatIdx >= 0 -> "=>"
+                    thinIdx >= 0 -> "->"
+                    else -> return@mapNotNull null
+                }
+                val trigger = line.substringBefore(sep).trim().take(maxTriggerChars)
+                val replacement = line.substringAfter(sep).trim().take(maxReplacementChars)
+                if (trigger.isNotEmpty() && replacement.isNotEmpty()) {
+                    SnippetRule(trigger, replacement)
+                } else {
+                    null
+                }
+            }
+            .take(maxRules)
+            .toList()
 
         val supportedLanguages: List<Pair<String, String>> = listOf(
             "" to "Auto",
@@ -546,4 +594,60 @@ object DictionaryLearner {
         val cleaned = TOKEN_STRIP_REGEX.replace(raw, "")
         return cleaned.takeIf { it.length >= 2 }
     }
+}
+
+/**
+ * Advanced on-device learning: extracts concise mistake -> fix pairs (1–3 words) when the user
+ * edits a saved note in Journal (e.g., "padding" -> "wording", "redimic radio" -> "README").
+ * Blocks emails, long numbers/OTPs, and broad sentence rewrites for privacy & precision.
+ */
+object CorrectionLearner {
+    private val EDGE_PUNCT_REGEX = Regex("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{M}\\p{N}]+$")
+    private val LONG_DIGITS_REGEX = Regex("\\d{4,}")
+
+    fun extractCorrection(
+        original: String,
+        edited: String,
+        existingRules: List<SnippetRule> = emptyList()
+    ): SnippetRule? {
+        if (original.isBlank() || edited.isBlank()) return null
+        val origTokens = original.trim().split(WHITESPACE_REGEX).mapNotNull(::cleanToken)
+        val editTokens = edited.trim().split(WHITESPACE_REGEX).mapNotNull(::cleanToken)
+        if (origTokens.isEmpty() || editTokens.isEmpty() || origTokens == editTokens) return null
+
+        var start = 0
+        while (start < origTokens.size && start < editTokens.size &&
+            origTokens[start] == editTokens[start]
+        ) {
+            start++
+        }
+        var origEnd = origTokens.lastIndex
+        var editEnd = editTokens.lastIndex
+        while (origEnd >= start && editEnd >= start &&
+            origTokens[origEnd] == editTokens[editEnd]
+        ) {
+            origEnd--
+            editEnd--
+        }
+
+        val wrongCount = origEnd - start + 1
+        val rightCount = editEnd - start + 1
+        // Learn only focused 1–3 word mistake -> fix pairs (never whole sentence rewrites).
+        if (wrongCount !in 1..3 || rightCount !in 1..3) return null
+
+        val wrong = origTokens.subList(start, origEnd + 1).joinToString(" ")
+        val right = editTokens.subList(start, editEnd + 1).joinToString(" ")
+        if (wrong == right || wrong.length < 2 || right.length < 2) return null
+        if (wrong.length > 36 || right.length > 36) return null
+        if ('@' in wrong || '@' in right || LONG_DIGITS_REGEX.containsMatchIn(wrong) || LONG_DIGITS_REGEX.containsMatchIn(right)) {
+            return null
+        }
+        if (existingRules.any { it.trigger.equals(wrong, ignoreCase = true) && it.replacement == right }) {
+            return null
+        }
+        return SnippetRule(trigger = wrong, replacement = right)
+    }
+
+    private fun cleanToken(raw: String): String? =
+        EDGE_PUNCT_REGEX.replace(raw, "").takeIf { it.isNotEmpty() }
 }

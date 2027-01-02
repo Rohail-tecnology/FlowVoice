@@ -7,15 +7,15 @@
 Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. FlowVoice cleans up fillers, fixes self-corrections, switches tone per app, and inserts ready-to-send text right at your cursor.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.5.10-111111?style=flat-square" alt="Version v0.5.10" />
+  <img src="https://img.shields.io/badge/version-v0.5.11-111111?style=flat-square" alt="Version v0.5.11" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-1F883D?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Compose%20%26%20M3-18181B?style=flat-square" alt="Kotlin Jetpack Compose" />
-  <img src="https://img.shields.io/badge/APK-1.65%20MB%20R8-FF3B30?style=flat-square" alt="1.65 MB R8 APK" />
+  <img src="https://img.shields.io/badge/APK-1.66%20MB%20R8-FF3B30?style=flat-square" alt="1.66 MB R8 APK" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0969DA?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
-  <a href="https://github.com/Rohail-tecnology/FlowVoice/releases/latest"><strong>Download APK (v0.5.10)</strong></a>
+  <a href="https://github.com/Rohail-tecnology/FlowVoice/releases/latest"><strong>Download APK (v0.5.11)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/Rohail-tecnology/FlowVoice/raw/media/FlowVoice-Ad-v2.mp4">Watch 16:9 Film (1080p60)</a>
   &nbsp;·&nbsp;
@@ -60,31 +60,31 @@ Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. FlowVoice clea
 Most AI dictation apps charge **$8–$15/month**, lock you into an account, and store your transcripts on their servers. FlowVoice takes the opposite route:
 
 - **No subscription, no word cap** — bring your own free [Groq](https://console.groq.com) API key (`whisper-large-v3-turbo` is `$0.04/hr`, `whisper-large-v3` is `$0.11/hr`).
-- **Built for Android first** — `1.65 MB` R8-shrunk APK, `16 KB` page-size aligned, native floating pill that glides above your keyboard without replacing Gboard.
-- **Roman Hinglish + multilingual** — speaks natural mixed Hindi–English in Latin letters without forcing Devanagari.
+- **Built for Android first** — `1.66 MB` R8-shrunk APK, `16 KB` page-size aligned, native floating pill that glides above your keyboard without replacing Gboard.
+- **Roman Hinglish + multilingual** — speaks natural mixed Hindi–English in Latin letters without forcing Devanagari or rewriting your English sentences.
 - **Per-app tone switching** — `Prompt` in Antigravity/ChatGPT/Claude/Gemini (native & browser window title), `Casual` in WhatsApp/SMS, `Work` in Gmail/Outlook/Slack/LinkedIn.
-- **Zero fluff, full control** — `5s Undo` button right on the pill, `Raw (Undo AI)` diff view, STT/polish latency diagnostics, and optional 24h local-only audio replay.
+- **Zero fluff, full control** — `5s Undo` button right on the pill, `Raw (Undo AI)` diff view, STT/polish latency diagnostics, **Advanced learning** from your edits, and optional 24h local-only audio replay.
 
 ---
 
 ## Download Latest APK
 
-- **Latest Release:** [**FlowVoice `v0.5.10`**](https://github.com/Rohail-tecnology/FlowVoice/releases/latest)
-- **Direct APK file:** [**`FlowVoice-v0.5.10.apk` (1.65 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.10.apk)
+- **Latest Release:** [**FlowVoice `v0.5.11`**](https://github.com/Rohail-tecnology/FlowVoice/releases/latest)
+- **Direct APK file:** [**`FlowVoice-v0.5.11.apk` (1.66 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.11.apk)
 
 | Detail | Value |
 | --- | --- |
-| Version | `0.5.10` (`versionCode 19`) |
+| Version | `0.5.11` (`versionCode 20`) |
 | Compatibility | Android 8.0+ (`minSdk 26`, `targetSdk 35`) |
 | Packaging | R8 full-mode · `16 KB` page-size aligned · RSA-4096 (`v2` + `v3`) |
 | Signing cert SHA-256 | `39051041a7fbb58c8a224b4dc470ceeb7775a474b21d8cf4bae9dd20fde0ecdf` |
-| APK file SHA-256 | `7ec3c662d9847f567a8c6d02f7877be0852115a8fd091bf55ebe880832dec06e` |
+| APK file SHA-256 | `0451528cf4a096aa0287ee2769d7761ba68280ce8524ee6ea9c8da53c32e11aa` |
 
 ---
 
 ## 2-Minute Setup
 
-1. Install **`FlowVoice-v0.5.10.apk`** (allow *Install unknown apps* if prompted).
+1. Install **`FlowVoice-v0.5.11.apk`** (allow *Install unknown apps* if prompted).
 2. Create a free API key at [console.groq.com/keys](https://console.groq.com/keys) (starts with `gsk_`).
 3. Launch FlowVoice — the **3-step setup guide** configures your language/tone, verifies your key, runs a live sandbox test, and then unlocks **Display over apps** + **Accessibility**.
 4. Tap **Enable floating pill** (or add the **FlowVoice** Quick Settings tile).
@@ -121,8 +121,8 @@ Most AI dictation apps charge **$8–$15/month**, lock you into an account, and 
 **Transcription & Formatting Engine**
 - Clean `16 kHz` mono PCM WAV (`VOICE_RECOGNITION`), streaming `80 Hz` high-pass filter, `-6 dBFS` peak normalization (up to `6×` whisper gain), and zero frame trimming.
 - Deterministic list formatting (`1. / 2. / 3.` and `- `) across all non-Exact tones, self-correction resolution, and accidental stutter cleanup (`"quality and quality"` → `"quality"` while keeping valid doubles like `"sign in in"` and `"better and better"`).
-- Unicode-safe **background-music & foreign-script hallucination guard** — blocks CJK/Korean/Japanese/Cyrillic/music watermarks when you haven't selected those languages, while keeping English, Hindi (Devanagari), and Roman Hinglish intact.
-- **Snippets** (`trigger => replacement`) and **Personal dictionary** (plus 1-tap `REMEMBER SPELLING` chips when you fix a word inside Journal).
+- Unicode-safe **background-music & foreign-script hallucination guard** — blocks CJK/Korean/Japanese/Cyrillic/music watermarks when you haven't selected those languages, and filters leaked Romanized Hinglish words in English-only mode.
+- **Snippets** (`trigger => replacement`), **Personal dictionary**, and **Advanced learning** — safely extracts focused mistake→fix pairs from your Journal edits (stored locally on device, skipping emails/OTPs) and feeds them to Whisper and AI polish.
 
 **Studio & Journal**
 - Light and Dark OLED themes with Material You monochrome launcher icon.
@@ -169,7 +169,7 @@ app/src/
 ├── main/java/com/flowvoice/app/
 │   ├── data/        # PCM recorder, audio vault, chimes, Keystore, Room, Groq clients
 │   ├── di/          # Hilt module & non-destructive Room migrations (2→3, 3→4)
-│   ├── domain/      # Models, AppToneResolver, snippets, DictionaryLearner
+│   ├── domain/      # Models, AppToneResolver, snippets, DictionaryLearner, CorrectionLearner
 │   ├── service/     # Floating pill overlay, AccessibilityService, Quick Tile
 │   └── ui/          # Onboarding, Flow, Journal, Studio, theme, ViewModel
 └── test/java/com/flowvoice/app/
@@ -182,7 +182,8 @@ app/src/
 
 | Version | Highlights |
 | --- | --- |
-| **`v0.5.10`** | Studio-hardware floating pill polish: single calibrated border per state (removed clashing double bevel ring), distinct `STARTING` border, cross-faded colors & continuous rotation centered during morphing, locked `46dp` height (zero vertical jump), magnetic edge snap without bounce glitch, `14dp` unclipped shadow padding, hidden-view animation guards, and optimized `2.44 MB` launch preview GIF |
+| **`v0.5.11`** | Preserves all preceding instructions, headings & context when formatting lists (especially `Prompt` mode); keeps mixed English–Hinglish intact without rewriting English or changing meaning; adds **Advanced learning** (local mistake→fix pairs from Journal edits fed to Whisper & polish, skipping emails/OTPs); filters leaked Romanized Hinglish in English-only mode; upgrades `Auto` language detection (`whisper-large-v3` retry on Urdu & low confidence); clearer plain-English setting descriptions; 16/16 JVM unit tests |
+| `v0.5.10` | Studio-hardware floating pill polish: single calibrated border per state (removed clashing double bevel ring), distinct `STARTING` border, cross-faded colors & continuous rotation centered during morphing, locked `46dp` height (zero vertical jump), magnetic edge snap without bounce glitch, `14dp` unclipped shadow padding, hidden-view animation guards, and optimized `2.44 MB` launch preview GIF |
 | `v0.5.9` | Fixed Hindi/English flipping & Hinglish meaning errors: English-only now blocks leaked Hindi/Urdu/Indic background music, smart `whisper-large-v3` + `language="hi"` retry on Urdu/misfired Hinglish detection, medium-effort Devanagari/Urdu→Hinglish transliteration with strict English preservation, and clearer language labels |
 | `v0.5.8` | Pre-publish quality & reliability audit: word-boundary tone detection, safer Urdu/Hindi/music filtering, odd-byte WAV normalization fix, serialized start/stop chimes, field-scoped Undo & clipboard clear fix, RTL/status-bar pill positioning & touch-race fixes, atomic onboarding key verification, async MediaPlayer cleanup, and regression tests |
 | `v0.5.7` | `Prompt` mode + Antigravity/AI detection (native & browser window title), music & foreign-script hallucination guard, single-pass no-selection Command Mode + WebView fallback, `"X and X"` stutter & hyphen cleanup |
@@ -196,4 +197,4 @@ app/src/
 
 ---
 
-<sub>Built by <a href="https://github.com/Rohail-tecnology">Rohail</a> · Released under the <a href="LICENSE">MIT License</a>.</sub>
+<sub>Built by <a href="https://github.com/Rohail-tecnology">Rohail</a> · Released under the <a href="LICENSE">MIT License</a>. Independent open-source project — not affiliated with Groq, OpenAI, Google, Meta, or Anthropic.</sub>

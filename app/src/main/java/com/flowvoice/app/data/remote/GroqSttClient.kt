@@ -116,14 +116,19 @@ class GroqSttClient @Inject constructor(
             val primary = executeTranscription(audioFile, trimmedKey, settings, settings.sttModel)
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 
+            val isAutoMode = settings.selectedLanguageCodes().isEmpty()
             val primaryHasUrdu = SttHallucinationGuard.hasUrduOrArabicScript(primary.text)
             val primaryWrongLang = settings.isHinglish &&
                 SttHallucinationGuard.isMisfiredLanguageForHinglish(primary.language)
             val primaryHasDevanagari = SttHallucinationGuard.hasDevanagariScript(primary.text)
-            val lowConfThreshold = if (settings.isHinglish) HINGLISH_LOW_CONFIDENCE_LOGPROB else LOW_CONFIDENCE_LOGPROB
+            val lowConfThreshold = when {
+                settings.isHinglish -> HINGLISH_LOW_CONFIDENCE_LOGPROB
+                isAutoMode -> AUTO_LOW_CONFIDENCE_LOGPROB
+                else -> LOW_CONFIDENCE_LOGPROB
+            }
 
             val forceHindiRetry = (settings.isHinglish && (primaryHasUrdu || primaryWrongLang)) ||
-                (settings.selectedLanguageCodes() == setOf("hi") && primaryHasUrdu)
+                ((settings.selectedLanguageCodes() == setOf("hi") || isAutoMode) && primaryHasUrdu)
 
             val shouldTurboFallback = settings.adaptiveAccuracyFallback &&
                 settings.sttModel == SttModel.TURBO && (
@@ -353,6 +358,7 @@ class GroqSttClient @Inject constructor(
         const val MAX_FALLBACK_BUDGET_MS = 18_000L
 
         const val LOW_CONFIDENCE_LOGPROB = -0.80
+        const val AUTO_LOW_CONFIDENCE_LOGPROB = -0.60
         const val HINGLISH_LOW_CONFIDENCE_LOGPROB = -0.55
         // Balanced thresholds block background-music hallucinations while sparing noisy fan/traffic speech.
         const val NO_SPEECH_DROP_THRESHOLD = 0.72
@@ -373,6 +379,8 @@ class GroqSttClient @Inject constructor(
  * - Always blocks CJK/Kana/Hangul/Cyrillic/Thai when the user has not selected those languages.
  * - When the user selected ONLY Latin-script languages (`en`, `es`, `fr`, `de`), also blocks
  *   Devanagari, Urdu/Arabic, and other Indic scripts leaked from background music.
+ * - When strictly `en` is selected, also drops clearly Romanized Hinglish background segments
+ *   (requiring >= 2 distinct unambiguous Hindi words AND >= 30% of segment words).
  * - When `Auto`, `hi`, or `hinglish` is selected, preserves Devanagari/Urdu so Hindi/Hinglish
  *   speech reaches the smart retry and LLM transliteration pipeline intact.
  */
@@ -384,8 +392,21 @@ internal object SttHallucinationGuard {
     private val LATIN_ONLY_UNEXPECTED_INDIC_URDU_REGEX = Regex("[\\u0600-\\u06FF\\u0900-\\u0DFF]")
     private val DEVANAGARI_REGEX = Regex("[\\u0900-\\u097F]")
     private val URDU_ARABIC_REGEX = Regex("[\\u0600-\\u06FF]")
+    private val ASCII_WORD_REGEX = Regex("[a-z]+")
     private val LATIN_ONLY_CODES = setOf("en", "es", "fr", "de")
     private val VALID_HINGLISH_DETECTED_LANGS = setOf("english", "en", "hindi", "hi")
+    // High-frequency Hindi words with zero everyday English collision — catches Roman Hinglish leaks in English-only mode.
+    private val UNAMBIGUOUS_ROMAN_HINGLISH_WORDS = setOf(
+        "yeh", "ye", "hai", "hain", "nahi", "nahin", "kya", "bahut", "bohot", "bura", "accha", "achha",
+        "sahi", "asli", "samasya", "waqt", "baat", "karte", "karna", "karo", "kariye", "karni", "raha",
+        "rahi", "rahe", "hoga", "hogi", "honge", "hua", "hui", "hue", "aapko", "aapka", "aapki", "aap",
+        "mujhe", "mera", "meri", "mere", "tumhe", "tumhara", "tumhari", "hamara", "hamari", "kuch",
+        "kaise", "kaisa", "kaisi", "kyun", "kyu", "kyunki", "lekin", "magar", "phir", "abhi", "kabhi",
+        "bhai", "yaar", "dost", "ghar", "paise", "paisa", "chahiye", "chalo", "dekho", "suno", "bolo",
+        "batao", "samajh", "samjho", "jaunga", "aaunga", "jayega", "aayega", "baje", "kal", "aaj", "tha",
+        "thi", "theh", "ise", "isko", "usko", "unko", "unhe", "inka", "unka", "sabko", "sab", "yahan",
+        "wahan", "kahan", "jahan", "zyada", "jyada", "thoda", "thodi", "bahar", "andar", "upar", "neeche"
+    )
 
     private val KNOWN_HALLUCINATIONS = setOf(
         "thank you for watching",
@@ -469,6 +490,14 @@ internal object SttHallucinationGuard {
         return norm !in VALID_HINGLISH_DETECTED_LANGS
     }
 
+    fun isDominantRomanHinglish(text: String): Boolean {
+        val words = ASCII_WORD_REGEX.findAll(text.lowercase(Locale.ROOT)).map { it.value }.toList()
+        if (words.size < 2) return false
+        val matches = words.filter { it in UNAMBIGUOUS_ROMAN_HINGLISH_WORDS }
+        val distinctMatches = matches.toSet().size
+        return distinctMatches >= 2 && matches.size.toDouble() / words.size.toDouble() >= 0.30
+    }
+
     fun hasUnexpectedScript(text: String, allowedLanguageCodes: Set<String>): Boolean {
         if (text.isBlank()) return false
         val letterCount = text.count { it.isLetter() }.coerceAtLeast(1)
@@ -476,9 +505,14 @@ internal object SttHallucinationGuard {
         if (isLatinOnlySelection(allowedLanguageCodes)) {
             val nonLatinCount = UNEXPECTED_SCRIPT_REGEX.findAll(text).count() +
                 LATIN_ONLY_UNEXPECTED_INDIC_URDU_REGEX.findAll(text).count()
-            if (nonLatinCount == 0) return false
-            val ratio = nonLatinCount.toDouble() / letterCount.toDouble()
-            return ratio >= 0.45 || (nonLatinCount >= 3 && ratio >= 0.30)
+            if (nonLatinCount > 0) {
+                val ratio = nonLatinCount.toDouble() / letterCount.toDouble()
+                if (ratio >= 0.45 || (nonLatinCount >= 3 && ratio >= 0.30)) return true
+            }
+            if (allowedLanguageCodes == setOf("en") && isDominantRomanHinglish(text)) {
+                return true
+            }
+            return false
         }
 
         val allowNonLatinForeign = allowedLanguageCodes.any {

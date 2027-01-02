@@ -91,6 +91,8 @@ fun SettingsScreen(
     onCommandModeChange: (Boolean) -> Unit,
     onSoundCuesChange: (Boolean) -> Unit,
     onLocalAudioReplayChange: (Boolean) -> Unit,
+    onAdvancedLearningChange: (Boolean) -> Unit,
+    onClearLearnedCorrections: () -> Unit,
     onReplayOnboarding: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -320,14 +322,14 @@ fun SettingsScreen(
             SettingsDivider()
             SettingsToggleRow(
                 title = "Auto tone per app",
-                subtitle = "Prompt in Antigravity/ChatGPT/Claude, Casual in WhatsApp, Work in Gmail/LinkedIn.",
+                subtitle = "Switches tone automatically: Prompt in Antigravity/ChatGPT/Claude, Casual in WhatsApp, Work in Gmail/LinkedIn. Keeps your words & language.",
                 checked = settings.smartPerAppTone,
                 onCheckedChange = onSmartPerAppChange
             )
             SettingsDivider()
             SettingsToggleRow(
                 title = "Default to Command Mode",
-                subtitle = "Single-tap rewrites existing text instead of appending.",
+                subtitle = "Turns a single tap on the pill into 'edit existing text' instead of adding new dictation (off by default — long-press anytime to edit).",
                 checked = settings.commandModeEnabled,
                 onCheckedChange = onCommandModeChange
             )
@@ -426,9 +428,9 @@ fun SettingsScreen(
                 }
                 Text(
                     text = when {
-                        settings.isHinglish -> "Mixed Hindi + English in Roman letters (also keeps pure English clean). Pick English for strict English-only."
-                        selectedCodes.isEmpty() -> "Auto-detects spoken language. With Hindi background music, pick English or Hinglish to lock the script."
-                        selectedCodes.size == 1 && selectedCodes.first() == "en" -> "Strictly English only — blocks Hindi/Urdu background music and keeps Latin script."
+                        settings.isHinglish -> "Mixed Hindi + English in Roman letters. Keeps English sentences untouched and only converts Hindi words."
+                        selectedCodes.isEmpty() -> "Auto follows whatever language you speak and retries Urdu/low-confidence clips on Accurate v3. Pick English around Hindi music."
+                        selectedCodes.size == 1 && selectedCodes.first() == "en" -> "Strictly English only — blocks Hindi, Urdu, and leaked Roman Hinglish words from background audio."
                         selectedCodes.size == 1 && selectedCodes.first() == "hi" -> "Hindi in Devanagari script (blocks accidental Urdu script)."
                         selectedCodes.size == 1 -> {
                             val label = DictationSettings.supportedLanguages
@@ -444,14 +446,51 @@ fun SettingsScreen(
             SettingsDivider()
             SettingsToggleRow(
                 title = "Remove filler words",
-                subtitle = "Strips um, uh, and stutters during AI polish.",
+                subtitle = "Strips um, uh, and stutters during AI polish without dropping real instructions.",
                 checked = settings.removeFillers,
                 onCheckedChange = onRemoveFillersChange
             )
         }
 
         // Vocabulary & snippets
-        SectionCard(title = "Vocabulary") {
+        SectionCard(title = "Vocabulary & learning") {
+            SettingsToggleRow(
+                title = "Advanced learning",
+                subtitle = "Remembers fixes you save in Journal (1–3 words) and applies them automatically on future dictations. Stored locally on device.",
+                checked = settings.advancedLearningEnabled,
+                onCheckedChange = onAdvancedLearningChange
+            )
+            val learnedRules = settings.learnedCorrectionRules()
+            if (learnedRules.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Learned fixes (${learnedRules.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = onClearLearnedCorrections) {
+                            Text("Clear", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        learnedRules.takeLast(12).reversed().forEach { rule ->
+                            TagPill("${rule.trigger} → ${rule.replacement}")
+                        }
+                    }
+                }
+            }
+            SettingsDivider()
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)

@@ -101,7 +101,12 @@ class DefaultTranscriptionRepository @Inject constructor(
                     appProfile = appProfile,
                     vocabulary = settings.personalDictionaryList(),
                     textBeforeCursor = textBeforeCursor,
-                    languageHint = settings.languagePromptHint()
+                    languageHint = settings.languagePromptHint(),
+                    learnedCorrections = if (settings.advancedLearningEnabled) {
+                        settings.learnedCorrectionRules()
+                    } else {
+                        emptyList()
+                    }
                 )
             )
             val polishMs = ((System.nanoTime() - polishStartNs) / 1_000_000L).coerceAtLeast(0L)
@@ -229,7 +234,12 @@ class DefaultTranscriptionRepository @Inject constructor(
                 removeFillers = settings.removeFillers,
                 customPrompt = settings.customPrompt,
                 vocabulary = settings.personalDictionaryList(),
-                languageHint = settings.languagePromptHint()
+                languageHint = settings.languagePromptHint(),
+                learnedCorrections = if (settings.advancedLearningEnabled) {
+                    settings.learnedCorrectionRules()
+                } else {
+                    emptyList()
+                }
             )
         ).getOrElse { return@withContext Result.failure(it) }
 

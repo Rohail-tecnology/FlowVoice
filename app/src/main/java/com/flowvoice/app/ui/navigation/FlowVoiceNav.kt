@@ -181,9 +181,21 @@ fun FlowVoiceRoot(
                     onAddDictionaryTerm = viewModel::addDictionaryTerm,
                     onDelete = viewModel::deleteTranscript,
                     onClearAll = viewModel::clearHistory,
-                    onEditSave = { id, text, label ->
-                        viewModel.updateTranscriptText(id, text, label)
-                        showMessage("Note updated.")
+                    onEditSave = { id, text, label, originalText ->
+                        var learnedPair: String? = null
+                        viewModel.updateTranscriptText(
+                            id = id,
+                            newText = text,
+                            toneLabel = label,
+                            originalText = originalText,
+                            onLearned = { learnedPair = it }
+                        )
+                        val msg = if (learnedPair != null) {
+                            "Note updated · Learned: $learnedPair"
+                        } else {
+                            "Note updated."
+                        }
+                        showMessage(msg)
                     },
                     onRepolish = { transcript, mode ->
                         viewModel.repolishTranscript(transcript, mode, showMessage)
@@ -232,6 +244,11 @@ fun FlowVoiceRoot(
                     onCommandModeChange = viewModel::updateCommandMode,
                     onSoundCuesChange = viewModel::updateSoundCues,
                     onLocalAudioReplayChange = viewModel::updateLocalAudioReplay,
+                    onAdvancedLearningChange = viewModel::updateAdvancedLearning,
+                    onClearLearnedCorrections = {
+                        viewModel.clearLearnedCorrections()
+                        showMessage("Learned fixes cleared.")
+                    },
                     onReplayOnboarding = viewModel::replayOnboarding
                 )
             }
