@@ -382,7 +382,7 @@ data class DictationSettings(
         val codes = selectedLanguageCodes()
         if (isHinglish) return null
         if (codes.isEmpty()) {
-            return "Follow the exact language the speaker actually uses — keep English in clean standard English, Hindi in Devanagari (or natural Roman Hinglish only if the speaker mixed Hindi and English), and NEVER rewrite English sentences into Hinglish or translate between languages. Drop stray background-music lyrics in another language. If Hindi is mistakenly written in Urdu/Arabic script, write it cleanly in Devanagari."
+            return "Follow the exact language the speaker actually uses. Keep English words and English sentences in clean standard English (Latin script) — NEVER turn English words into Devanagari/Hindi and NEVER rewrite English sentences into Hinglish. If the speaker mixed Hindi and English, use natural everyday Roman Hinglish with English in standard spelling. Only use Devanagari when the speaker spoke pure Hindi with no English sentence structure. NEVER translate between languages. Drop stray background-music lyrics in another language."
         }
         if (codes.size == 1) {
             return when (codes.first()) {

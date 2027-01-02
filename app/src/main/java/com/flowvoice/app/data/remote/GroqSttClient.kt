@@ -134,26 +134,34 @@ class GroqSttClient @Inject constructor(
             val forceHindiRetry = (settings.isHinglish && (primaryHasUrdu || primaryWrongLang || primaryLowConfEnglishInHinglish)) ||
                 ((settings.selectedLanguageCodes() == setOf("hi") || isAutoMode) && primaryHasUrdu)
 
+            val hinglishLatinRescue = settings.isHinglish && primaryHasDevanagari && !forceHindiRetry
+
             val shouldTurboFallback = settings.adaptiveAccuracyFallback &&
                 settings.sttModel == SttModel.TURBO && (
                     primary.text.isBlank() ||
                         primary.avgLogProb == null ||
-                        primary.avgLogProb < lowConfThreshold ||
-                        (settings.isHinglish && primaryHasDevanagari)
+                        primary.avgLogProb < lowConfThreshold
                     )
 
-            if (elapsedMs >= MAX_FALLBACK_BUDGET_MS || (!forceHindiRetry && !shouldTurboFallback)) {
+            if (elapsedMs >= MAX_FALLBACK_BUDGET_MS || (!forceHindiRetry && !hinglishLatinRescue && !shouldTurboFallback)) {
                 return@runCatching primary
             }
 
-            // Force language="hi" when auto-detect misfired to Urdu, an unrelated language, or low-conf English in Hinglish.
-            val retryLanguageOverride = if (forceHindiRetry) "hi" else null
+            // 1. Force language="hi" when auto-detect misfired to Urdu, an unrelated language, or low-conf English in Hinglish.
+            // 2. When Hinglish returns Devanagari, run a fast language="en" pass to recover real English spellings
+            //    while keeping the Devanagari Hindi pass as <transcript> so Dual-Hypothesis Fusion preserves both languages.
+            val retryLanguageOverride = when {
+                forceHindiRetry -> "hi"
+                hinglishLatinRescue -> "en"
+                else -> null
+            }
+            val retryModel = if (hinglishLatinRescue) SttModel.TURBO else SttModel.ACCURATE
             val upgraded = runCatching {
                 executeTranscription(
                     audioFile = audioFile,
                     apiKey = trimmedKey,
                     settings = settings,
-                    model = SttModel.ACCURATE,
+                    model = retryModel,
                     languageOverride = retryLanguageOverride
                 )
             }.getOrNull() ?: return@runCatching primary
@@ -163,6 +171,14 @@ class GroqSttClient @Inject constructor(
             if (upgradedHasUrdu && !primaryHasUrdu) {
                 return@runCatching primary
             }
+
+            if (hinglishLatinRescue) {
+                // Keep primary (exact spoken Hindi words) as winner so Whisper(en) cannot translate Hindi into English,
+                // and attach the Latin pass as <alt_transcript> to restore real English/tech spellings.
+                val latinAlt = upgraded.text.takeIf { isUsefulAlternate(primary.text, it, settings) }
+                return@runCatching primary.copy(alternateText = latinAlt)
+            }
+
             val upgradedWrongLang = settings.isHinglish &&
                 SttHallucinationGuard.isMisfiredLanguageForHinglish(upgraded.language)
             val upgradedHasDevanagari = SttHallucinationGuard.hasDevanagariScript(upgraded.text)

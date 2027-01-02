@@ -562,4 +562,52 @@ class FlowVoiceCoreTest {
             )
         )
     }
+
+    @Test
+    fun hinglish_blocksDevanagariAndUrduInPolishedOutput_andAcceptsLatinRescueAlternate() {
+        val hngCtx = com.flowvoice.app.data.remote.PolishContext(toneMode = ToneMode.CASUAL, isHinglish = true)
+
+        // Devanagari leaking into Hinglish output -> MUST catch.
+        assertNotNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = "प्लीज सेंड प्रिया द इनवॉइस कल सुबह तक।",
+                polished = "Please send Priya the invoice कल सुबह तक।",
+                context = hngCtx,
+                hasFormattingCue = false
+            )
+        )
+        // Urdu leaking into Hinglish output -> MUST catch.
+        assertNotNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = "मैं कल सुबह आऊँगा",
+                polished = "میں کل صبح آؤں گا",
+                context = hngCtx,
+                hasFormattingCue = false
+            )
+        )
+        // Clean English + Roman Hinglish -> PASS.
+        assertNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = "प्लीज सेंड प्रिया द इनवॉइस कल सुबह तक।",
+                polished = "Please send Priya the invoice kal subah tak.",
+                context = hngCtx,
+                hasFormattingCue = false
+            )
+        )
+
+        // Dual-hypothesis Latin rescue alternate alongside Devanagari primary -> accepted.
+        val stt = com.flowvoice.app.data.remote.GroqSttClient(OkHttpClient())
+        assertTrue(
+            stt.isUsefulAlternate(
+                winner = "व्हेन आई सेड सम इंग्लिश प्लस हिंदी",
+                alternate = "When I said some English plus Hindi",
+                settings = DictationSettings(languageCode = "hinglish")
+            )
+        )
+
+        // AUTO prompt keeps mixed English+Hindi out of Devanagari.
+        val autoHint = DictationSettings(languageCode = "").languagePromptHint().orEmpty()
+        assertTrue(autoHint.contains("NEVER turn English words into Devanagari"))
+        assertTrue(autoHint.contains("NEVER rewrite English"))
+    }
 }
