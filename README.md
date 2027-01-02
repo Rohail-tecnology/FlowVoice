@@ -26,7 +26,7 @@ Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. Swar cleans up
   <img src="https://raw.githubusercontent.com/Rohail-tecnology/Swar/media/Swar-Preview.gif" width="100%" alt="Swar overview — logo, floating pill, Hinglish + English fusion, offline queue, and core features" />
 </a>
 
-<sub><em>Swar v0.6.2 overview — logo, floating pill, Hinglish + English fusion, offline queue, and core features (943 KB GIF).</em></sub>
+<sub><em>Swar v0.6.2 — real floating pill morphing (Idle → Listening → Polishing → Done | Undo), 1280×720 · 681 KB GIF.</em></sub>
 
 </div>
 
