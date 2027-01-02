@@ -220,7 +220,21 @@ class OverlayDictationService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_REFRESH_MODE -> applyVisibility()
+            ACTION_REFRESH_MODE -> {
+                applyVisibility()
+                refreshNotification()
+            }
+            ACTION_CYCLE_LANGUAGE -> {
+                val current = secureKeyStore.loadSettings()
+                val nextCode = current.nextQuickLanguageCode()
+                val updated = current.copy(languageCode = nextCode)
+                secureKeyStore.saveSettings(updated)
+                refreshNotification()
+                val label = updated.shortLanguageBadge()
+                if (pillState == PillState.IDLE && !isShowingFeedback && pillShell?.visibility == View.VISIBLE) {
+                    showFeedbackPill("Lang: $label", isSuccess = true, holdMs = 1_100L)
+                }
+            }
         }
         return START_NOT_STICKY
     }
@@ -258,7 +272,17 @@ class OverlayDictationService : Service() {
         pillBody?.setAnimated(false)
         activeSessionId?.let { voiceRecorder.cancel(it) }
         activeSessionId = null
-        clearPendingRetry()
+        val orphanRetry = pendingRetry
+        pendingRetry = null
+        if (orphanRetry != null && orphanRetry.audioFile.exists()) {
+            // Preserve untranscribed clip safely in Pending Offline Queue instead of deleting it.
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                repository.savePendingOfflineClip(
+                    audioFile = orphanRetry.audioFile,
+                    settings = orphanRetry.settings
+                )
+            }
+        }
         scope.cancel()
 
         pillShell?.let {
@@ -422,7 +446,7 @@ class OverlayDictationService : Service() {
     private fun ensureNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "FlowVoice Assistant",
+            "Swar Assistant",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "Keeps the smart voice pill ready when you tap a text box."
@@ -432,7 +456,15 @@ class OverlayDictationService : Service() {
         manager.createNotificationChannel(channel)
     }
 
+    private fun refreshNotification() {
+        runCatching {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(NOTIFICATION_ID, buildNotification())
+        }
+    }
+
     private fun buildNotification(): Notification {
+        val langBadge = secureKeyStore.loadSettings().shortLanguageBadge()
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -445,13 +477,20 @@ class OverlayDictationService : Service() {
             Intent(this, OverlayDictationService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val cycleLangIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, OverlayDictationService::class.java).setAction(ACTION_CYCLE_LANGUAGE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_flow_wave)
-            .setContentTitle("FlowVoice ready")
+            .setContentTitle("Swar ready · $langBadge")
             .setContentText("Tap pill to dictate · Long-press to rewrite text.")
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setSilent(true)
+            .addAction(0, "Lang: $langBadge", cycleLangIntent)
             .addAction(0, "Turn off", stopIntent)
             .build()
     }
@@ -1106,10 +1145,11 @@ class OverlayDictationService : Service() {
             smartPerAppEnabled = settings.smartPerAppTone,
             windowTitle = pendingWindowTitle
         )
+        val langBadge = settings.shortLanguageBadge()
         val tag = when {
             isCommandRecording && commandReplaceRange != null -> "Edit sel"
             isCommandRecording -> "Cmd"
-            else -> tone.label
+            else -> "${tone.label} · $langBadge"
         }
         val accent = if (isCommandRecording) COLOR_AMBER else COLOR_RED
         val mode = if (isCommandRecording) CapsuleMode.COMMAND else CapsuleMode.RECORDING
@@ -1465,8 +1505,22 @@ class OverlayDictationService : Service() {
             isShowingFeedback = false
             pendingUndo = null
             if (pillState == PillState.RETRY) {
-                clearPendingRetry()
+                val expired = pendingRetry
+                pendingRetry = null
                 pillState = PillState.IDLE
+                if (expired != null && expired.audioFile.exists()) {
+                    val saved = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        repository.savePendingOfflineClip(
+                            audioFile = expired.audioFile,
+                            settings = expired.settings
+                        ).isSuccess
+                    }
+                    if (saved) {
+                        showFeedbackPill("Saved offline", isSuccess = true, degraded = true, holdMs = 1_500L)
+                        return@launch
+                    }
+                    expired.audioFile.delete()
+                }
             }
             if (pillState == PillState.IDLE) {
                 val smartMode = secureKeyStore.loadSettings().bubbleMode == BubbleMode.SMART_AUTO
@@ -2163,10 +2217,11 @@ class OverlayDictationService : Service() {
         private const val DISMISS_BOTTOM_MARGIN_DP = 28
         private const val DISMISS_MAGNET_DP = 76
 
-        private const val DESC_IDLE = "FlowVoice pill. Tap to dictate, long-press to rewrite text, drag to bottom to close."
+        private const val DESC_IDLE = "Swar pill. Tap to dictate, long-press to rewrite text, drag to bottom to close."
 
         const val ACTION_STOP = "com.flowvoice.app.action.STOP_OVERLAY"
         const val ACTION_REFRESH_MODE = "com.flowvoice.app.action.REFRESH_MODE"
+        const val ACTION_CYCLE_LANGUAGE = "com.flowvoice.app.action.CYCLE_LANGUAGE"
 
         private val COLOR_WHITE = Color.parseColor("#FFF8F9FA")
         private val COLOR_WHITE_SOFT = Color.parseColor("#FFDCE0E6")

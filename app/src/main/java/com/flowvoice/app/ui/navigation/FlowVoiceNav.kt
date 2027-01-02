@@ -51,7 +51,7 @@ private enum class Destination(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    Home("home", "Flow", Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq),
+    Home("home", "Home", Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq),
     History("history", "Journal", Icons.AutoMirrored.Filled.MenuBook, Icons.AutoMirrored.Outlined.MenuBook),
     Settings("settings", "Studio", Icons.Filled.Tune, Icons.Outlined.Tune)
 }
@@ -164,12 +164,21 @@ fun FlowVoiceRoot(
                     onToggleRecording = viewModel::toggleRecording,
                     onCancelRecording = viewModel::cancelRecording,
                     onRetryPending = viewModel::retryPendingTranscription,
+                    onSaveOffline = { viewModel.savePendingRetryOffline(showMessage) },
                     onDiscardPending = viewModel::discardPendingRetry,
                     onDismissError = viewModel::dismissError,
                     onOpenSettings = { navigateTo(Destination.Settings) },
                     onBubbleModeChange = { mode ->
                         viewModel.updateBubbleMode(mode)
                         OverlayDictationService.refreshMode(context)
+                    },
+                    onCycleLanguage = {
+                        viewModel.cycleQuickLanguage()
+                        OverlayDictationService.refreshMode(context)
+                    },
+                    onReloadSettings = viewModel::reloadSettings,
+                    onTranscribePending = { pending ->
+                        viewModel.transcribePending(pending, showMessage)
                     },
                     onShowMessage = showMessage
                 )
@@ -180,6 +189,14 @@ fun FlowVoiceRoot(
                     dictionaryTerms = uiState.settings.personalDictionaryList(),
                     onAddDictionaryTerm = viewModel::addDictionaryTerm,
                     onDelete = viewModel::deleteTranscript,
+                    onClearOlderThanDays = { days ->
+                        viewModel.deleteHistoryOlderThanDays(days) { count ->
+                            showMessage(
+                                if (count == 0) "No notes older than $days days."
+                                else "Deleted $count note${if (count == 1) "" else "s"} older than $days days."
+                            )
+                        }
+                    },
                     onClearAll = viewModel::clearHistory,
                     onEditSave = { id, text, label, originalText ->
                         var learnedPair: String? = null
@@ -200,6 +217,9 @@ fun FlowVoiceRoot(
                     onRepolish = { transcript, mode ->
                         viewModel.repolishTranscript(transcript, mode, showMessage)
                     },
+                    onTranscribePending = { pending ->
+                        viewModel.transcribePending(pending, showMessage)
+                    },
                     onShowMessage = showMessage
                 )
             }
@@ -217,7 +237,10 @@ fun FlowVoiceRoot(
                         showMessage("API key removed.")
                     },
                     onTestApiKey = viewModel::testApiKey,
-                    onLanguageChange = viewModel::updateLanguage,
+                    onLanguageChange = { code ->
+                        viewModel.updateLanguage(code)
+                        OverlayDictationService.refreshMode(context)
+                    },
                     onRemoveFillersChange = viewModel::updateRemoveFillers,
                     onToneModeChange = viewModel::updateToneMode,
                     onCustomPromptSave = { prompt ->
@@ -249,6 +272,10 @@ fun FlowVoiceRoot(
                         viewModel.clearLearnedCorrections()
                         showMessage("Learned fixes cleared.")
                     },
+                    onImportBackup = { raw ->
+                        viewModel.importVocabularyBackup(raw, showMessage)
+                    },
+                    onShowMessage = showMessage,
                     onReplayOnboarding = viewModel::replayOnboarding
                 )
             }

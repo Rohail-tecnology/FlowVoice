@@ -342,7 +342,7 @@ private fun PersonalizeStep(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "Pick your defaults — FlowVoice adapts live to how you actually message.",
+                text = "Pick your defaults — Swar adapts live to how you actually message.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -464,7 +464,7 @@ private fun FirstDictationStep(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "Free · Private · Your own Groq key, zero monthly fees, zero FlowVoice servers.",
+                text = "Free · Private · Your own Groq key, zero monthly fees, zero Swar servers.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -727,7 +727,7 @@ private fun UnlockOverlayStep(
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
         ) {
-            Text(if (bothReady) "Turn on floating pill" else "Finish & open FlowVoice")
+            Text(if (bothReady) "Turn on floating pill" else "Finish & open Swar")
         }
     }
 }

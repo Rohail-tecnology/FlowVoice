@@ -362,6 +362,22 @@ data class DictationSettings(
         }
     }
 
+    /** Ultra-compact badge shown on the live pill & Home header so users always know the locked language. */
+    fun shortLanguageBadge(): String {
+        val codes = selectedLanguageCodes()
+        if (codes.isEmpty()) return "AUTO"
+        if (isHinglish && codes.size <= 2) return "HNG"
+        return if (codes.size == 1) codes.first().uppercase(Locale.US) else codes.joinToString("/") { it.uppercase(Locale.US) }
+    }
+
+    /** One-tap quick cycle: Auto -> Hinglish -> EN -> HI -> Auto. */
+    fun nextQuickLanguageCode(): String = when {
+        selectedLanguageCodes().isEmpty() -> "hinglish"
+        isHinglish && selectedLanguageCodes().size <= 2 -> "en"
+        selectedLanguageCodes() == setOf("en") -> "hi"
+        else -> ""
+    }
+
     fun languagePromptHint(): String? {
         val codes = selectedLanguageCodes()
         if (isHinglish) return null
@@ -451,9 +467,10 @@ data class DictationSettings(
 
     /**
      * Single-pass case-insensitive Unicode-boundary snippet replacement.
-     * Supports punctuation, Indic matras (`\p{M}`), and accented triggers (`café`).
+     * Supports punctuation, Indic matras (`\p{M}`), accented triggers (`café`),
+     * literal `\n` line breaks for multi-line signatures, and `{{date}}` / `{{time}}` tokens.
      */
-    fun applySnippets(input: String): String {
+    fun applySnippets(input: String, nowMillis: Long = System.currentTimeMillis()): String {
         val rules = snippetRules()
         if (rules.isEmpty() || input.isBlank()) return input
         val lookup = rules.associateBy { it.trigger.lowercase(Locale.ROOT) }
@@ -467,9 +484,71 @@ data class DictationSettings(
         val regex = pattern.toRegex()
         val maxOutputLength = maxOf(input.length * 2, MAX_SNIPPET_OUTPUT_CHARS)
         val replaced = regex.replace(input) { match ->
-            lookup[match.value.lowercase(Locale.ROOT)]?.replacement ?: match.value
+            val raw = lookup[match.value.lowercase(Locale.ROOT)]?.replacement ?: return@replace match.value
+            expandSnippetTemplate(raw, nowMillis)
         }
         return if (replaced.length > maxOutputLength) replaced.take(maxOutputLength) else replaced
+    }
+
+    private fun expandSnippetTemplate(template: String, nowMillis: Long): String {
+        var out = template.replace("\\n", "\n")
+        if ("{{date}}" in out) {
+            val dateStr = java.text.SimpleDateFormat("d MMM yyyy", Locale.US).format(java.util.Date(nowMillis))
+            out = out.replace("{{date}}", dateStr)
+        }
+        if ("{{time}}" in out) {
+            val timeStr = java.text.SimpleDateFormat("h:mm a", Locale.US).format(java.util.Date(nowMillis))
+            out = out.replace("{{time}}", timeStr)
+        }
+        return out
+    }
+
+    /** Plain-text portable backup for dictionary, learned fixes, and snippets (zero vendor lock-in). */
+    fun exportVocabularyBackup(): String = buildString {
+        appendLine("# Swar Backup")
+        appendLine("[dictionary]")
+        personalDictionaryList().forEach { appendLine(it) }
+        appendLine()
+        appendLine("[learned]")
+        learnedCorrectionRules().forEach { appendLine("${it.trigger} => ${it.replacement}") }
+        appendLine()
+        appendLine("[snippets]")
+        snippetRules().forEach { appendLine("${it.trigger} => ${it.replacement}") }
+    }.trim()
+
+    /** Merges a plain-text backup (from [exportVocabularyBackup]) without deleting existing entries. */
+    fun mergingVocabularyBackup(backupText: String): DictationSettings {
+        val dictAdd = mutableListOf<String>()
+        val learnedAdd = mutableListOf<SnippetRule>()
+        val snippetAdd = mutableListOf<SnippetRule>()
+        var section = ""
+        for (rawLine in backupText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            when (line.lowercase(Locale.ROOT)) {
+                "[dictionary]" -> section = "dictionary"
+                "[learned]" -> section = "learned"
+                "[snippets]" -> section = "snippets"
+                else -> when (section) {
+                    "dictionary" -> line.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach(dictAdd::add)
+                    "learned" -> parseRules(line, 1, MAX_CORRECTION_CHARS, MAX_CORRECTION_CHARS).firstOrNull()?.let(learnedAdd::add)
+                    "snippets" -> parseRules(line, 1, MAX_SNIPPET_TRIGGER_CHARS, MAX_SNIPPET_REPLACEMENT_CHARS).firstOrNull()?.let(snippetAdd::add)
+                }
+            }
+        }
+        val mergedDict = (personalDictionaryList() + dictAdd)
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .joinToString(", ")
+        val mergedSnippetsMap = LinkedHashMap<String, SnippetRule>()
+        (snippetRules() + snippetAdd).forEach { mergedSnippetsMap[it.trigger.lowercase(Locale.ROOT)] = it }
+        val mergedSnippets = mergedSnippetsMap.values
+            .take(MAX_SNIPPET_RULES)
+            .joinToString("\n") { "${it.trigger} => ${it.replacement}" }
+        return copy(
+            personalDictionary = mergedDict,
+            learnedCorrections = mergingCorrections(learnedAdd),
+            snippetsText = mergedSnippets
+        )
     }
 
     companion object {

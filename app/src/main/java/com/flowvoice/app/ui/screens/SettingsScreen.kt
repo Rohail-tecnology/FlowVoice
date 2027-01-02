@@ -26,6 +26,8 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import android.content.Intent
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -93,15 +96,52 @@ fun SettingsScreen(
     onLocalAudioReplayChange: (Boolean) -> Unit,
     onAdvancedLearningChange: (Boolean) -> Unit,
     onClearLearnedCorrections: () -> Unit,
+    onImportBackup: (String) -> Unit,
+    onShowMessage: (String) -> Unit,
     onReplayOnboarding: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val settings = uiState.settings
     var apiKeyInput by remember { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importDraft by remember { mutableStateOf("") }
     var dictionaryInput by remember { mutableStateOf(settings.personalDictionary) }
     var snippetsInput by remember { mutableStateOf(settings.snippetsText) }
     var customPromptInput by remember { mutableStateOf(settings.customPrompt) }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text("Import backup") },
+            text = {
+                OutlinedTextField(
+                    value = importDraft,
+                    onValueChange = { importDraft = it },
+                    label = { Text("Paste Swar plain-text backup") },
+                    placeholder = { Text("[dictionary]\nRohail\n[snippets]\n@sig => Best,\\nRohail") },
+                    minLines = 4,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) { Text("Cancel") }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val payload = importDraft
+                        importDraft = ""
+                        showImportDialog = false
+                        onImportBackup(payload)
+                    },
+                    enabled = importDraft.isNotBlank()
+                ) { Text("Merge") }
+            }
+        )
+    }
 
     LaunchedEffect(settings.personalDictionary) { dictionaryInput = settings.personalDictionary }
     LaunchedEffect(settings.snippetsText) { snippetsInput = settings.snippetsText }
@@ -520,6 +560,11 @@ fun SettingsScreen(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text(
+                    text = "Use \\n for line breaks, {{date}} for today's date, or {{time}} for current time.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Button(
                     onClick = { onSnippetsSave(snippetsInput) },
                     enabled = snippetsInput.trim() != settings.snippetsText.trim()
@@ -556,6 +601,32 @@ fun SettingsScreen(
                     onClick = { onDictionarySave(dictionaryInput) },
                     enabled = dictionaryInput.trim() != settings.personalDictionary.trim()
                 ) { Text("Save dictionary") }
+            }
+            SettingsDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val backup = settings.exportVocabularyBackup()
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Swar Vocabulary Backup")
+                            putExtra(Intent.EXTRA_TEXT, backup)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(sendIntent, "Export Swar backup"))
+                        }.onFailure { onShowMessage("No app available to share backup.") }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Export backup") }
+                OutlinedButton(
+                    onClick = { showImportDialog = true },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Import backup") }
             }
         }
 
@@ -604,7 +675,7 @@ fun SettingsScreen(
                 modifier = Modifier.size(15.dp).padding(top = 1.dp)
             )
             Text(
-                text = "FlowVoice blocks password, PIN, OTP, and password-manager fields, never logs keystrokes, deletes audio right after transcription (unless 24h local replay is turned on), and calls Groq directly over HTTPS with your own encrypted key. When continuing mid-sentence in another app, up to 80 chars before the cursor may be sent.",
+                text = "Swar blocks password, PIN, OTP, and password-manager fields, never logs keystrokes, deletes audio right after transcription (unless 24h local replay is turned on), and calls Groq directly over HTTPS with your own encrypted key. When continuing mid-sentence in another app, up to 80 chars before the cursor may be sent.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -30,7 +30,8 @@ data class SttResponse(
     val language: String?,
     val durationSeconds: Double?,
     val avgLogProb: Double? = null,
-    val usedAccuracyFallback: Boolean = false
+    val usedAccuracyFallback: Boolean = false,
+    val alternateText: String? = null
 )
 
 private class NonRetryableHttpException(message: String) : IOException(message)
@@ -176,8 +177,23 @@ class GroqSttClient @Inject constructor(
                     (upgraded.avgLogProb ?: -10.0) > (primary.avgLogProb ?: -10.0) + 0.05
                 )
 
-            if (upgradedBetter) upgraded.copy(usedAccuracyFallback = true) else primary
+            val winner = if (upgradedBetter) upgraded.copy(usedAccuracyFallback = true) else primary
+            val loser = if (upgradedBetter) primary else upgraded
+            val alt = loser.text.takeIf { isUsefulAlternate(winner.text, it, settings) }
+            winner.copy(alternateText = alt)
         }
+    }
+
+    internal fun isUsefulAlternate(winner: String, alternate: String, settings: DictationSettings): Boolean {
+        val wNorm = winner.trim().lowercase(Locale.ROOT).replace(MULTI_SPACE_REGEX, " ")
+        val aNorm = alternate.trim().lowercase(Locale.ROOT).replace(MULTI_SPACE_REGEX, " ")
+        if (aNorm.isEmpty() || aNorm == wNorm) return false
+        if (aNorm.length > 2_000) return false
+        if (SttHallucinationGuard.hasUnexpectedScript(alternate, settings.selectedLanguageCodes())) return false
+        if (!settings.isHinglish && SttHallucinationGuard.hasUrduOrArabicScript(alternate)) return false
+        // Avoid passing a tiny garbage snippet alongside a full transcript.
+        if (wNorm.length >= 24 && aNorm.length < wNorm.length / 4) return false
+        return true
     }
 
     private suspend fun executeTranscription(

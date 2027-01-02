@@ -59,6 +59,7 @@ class VoiceRecorder @Inject constructor(
         val recorder: AudioRecord,
         val file: File,
         val focusRequest: AudioFocusRequest?,
+        val didPauseMedia: Boolean = false,
         val keepRunning: AtomicBoolean = AtomicBoolean(true),
         val canceled: AtomicBoolean = AtomicBoolean(false),
         @Volatile var writeFailed: Boolean = false,
@@ -88,6 +89,7 @@ class VoiceRecorder @Inject constructor(
             val file = File(context.cacheDir, "$TEMP_PREFIX${System.currentTimeMillis()}_${nextSessionId}.wav")
             var recorder: AudioRecord? = null
             var focusRequest: AudioFocusRequest? = null
+            var pausedMedia = false
 
             runCatching {
                 val rec = AudioRecord(
@@ -102,6 +104,7 @@ class VoiceRecorder @Inject constructor(
                     "Could not initialize the microphone."
                 }
 
+                pausedMedia = pauseActiveMediaIfPlaying()
                 focusRequest = requestTransientAudioFocus()
                 rec.startRecording()
                 check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -113,7 +116,8 @@ class VoiceRecorder @Inject constructor(
                     id = sessionId,
                     recorder = rec,
                     file = file,
-                    focusRequest = focusRequest
+                    focusRequest = focusRequest,
+                    didPauseMedia = pausedMedia
                 )
                 activeSession = session
                 _amplitude.value = 0f
@@ -129,6 +133,7 @@ class VoiceRecorder @Inject constructor(
                 runCatching { recorder?.stop() }
                 runCatching { recorder?.release() }
                 abandonAudioFocus(focusRequest)
+                if (pausedMedia) resumeMediaIfNeeded()
                 file.delete()
             }
         }
@@ -154,6 +159,7 @@ class VoiceRecorder @Inject constructor(
             session.thread?.isAlive != true
         }.getOrDefault(false)
         abandonAudioFocus(session.focusRequest)
+        if (session.didPauseMedia) resumeMediaIfNeeded()
         _amplitude.value = 0f
         _reachedLimit.value = false
 
@@ -212,6 +218,7 @@ class VoiceRecorder @Inject constructor(
         Thread({
             runCatching { session.recorder.stop() }
             abandonAudioFocus(session.focusRequest)
+            if (session.didPauseMedia) resumeMediaIfNeeded()
         }, "flowvoice-rec-cancel").apply { isDaemon = true; start() }
         _amplitude.value = 0f
         _reachedLimit.value = false
@@ -223,6 +230,31 @@ class VoiceRecorder @Inject constructor(
         context.cacheDir.listFiles { file ->
             file.name.startsWith(TEMP_PREFIX) && file.lastModified() < cutoff
         }?.forEach { it.delete() }
+    }
+
+    private fun pauseActiveMediaIfPlaying(): Boolean = runCatching {
+        if (!audioManager.isMusicActive) return@runCatching false
+        val now = android.os.SystemClock.uptimeMillis()
+        audioManager.dispatchMediaKeyEvent(
+            android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, 0)
+        )
+        audioManager.dispatchMediaKeyEvent(
+            android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, 0)
+        )
+        true
+    }.getOrDefault(false)
+
+    private fun resumeMediaIfNeeded() {
+        runCatching {
+            if (audioManager.mode != AudioManager.MODE_NORMAL) return@runCatching
+            val now = android.os.SystemClock.uptimeMillis()
+            audioManager.dispatchMediaKeyEvent(
+                android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY, 0)
+            )
+            audioManager.dispatchMediaKeyEvent(
+                android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY, 0)
+            )
+        }
     }
 
     private fun requestTransientAudioFocus(): AudioFocusRequest? {

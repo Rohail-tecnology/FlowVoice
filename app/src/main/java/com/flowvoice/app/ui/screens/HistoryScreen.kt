@@ -83,9 +83,11 @@ fun HistoryScreen(
     dictionaryTerms: List<String>,
     onAddDictionaryTerm: (String) -> Unit,
     onDelete: (Long) -> Unit,
+    onClearOlderThanDays: (Int) -> Unit,
     onClearAll: () -> Unit,
     onEditSave: (Long, String, String, String) -> Unit,
     onRepolish: (Transcript, ToneMode) -> Unit,
+    onTranscribePending: (Transcript) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -107,21 +109,40 @@ fun HistoryScreen(
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
-            title = { Text("Clear journal?") },
-            text = { Text("All saved local notes will be permanently removed.") },
-            dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) { Text("Cancel") }
+            title = { Text("Clean up journal") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Choose which saved local notes (and linked audio clips) to remove:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(
+                        onClick = {
+                            showClearDialog = false
+                            onClearOlderThanDays(7)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Delete older than 7 days") }
+                    TextButton(
+                        onClick = {
+                            showClearDialog = false
+                            onClearOlderThanDays(30)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Delete older than 30 days") }
+                    TextButton(
+                        onClick = {
+                            showClearDialog = false
+                            onClearAll()
+                            onShowMessage("Journal cleared.")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Delete all notes", color = MaterialTheme.colorScheme.error) }
+                }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearDialog = false
-                        onClearAll()
-                        onShowMessage("Journal cleared.")
-                    }
-                ) {
-                    Text("Clear", color = MaterialTheme.colorScheme.error)
-                }
+                TextButton(onClick = { showClearDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -355,30 +376,33 @@ fun HistoryScreen(
                     )
                 }
 
-                Text(
-                    text = "RE-POLISH WITH GROQ",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(ToneMode.CLEAN, ToneMode.CASUAL, ToneMode.PROFESSIONAL, ToneMode.PROMPT, ToneMode.CUSTOM).forEach { mode ->
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                val updated = item.copy(text = draft.trim().ifEmpty { item.text })
-                                onRepolish(updated, mode)
-                                editingItem = null
-                            },
-                            label = { Text(mode.label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                val isPendingItem = item.toneLabel == "Pending" && audioFile != null
+                if (!isPendingItem) {
+                    Text(
+                        text = "RE-POLISH WITH GROQ",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(ToneMode.CLEAN, ToneMode.CASUAL, ToneMode.PROFESSIONAL, ToneMode.PROMPT, ToneMode.CUSTOM).forEach { mode ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    val updated = item.copy(text = draft.trim().ifEmpty { item.text })
+                                    onRepolish(updated, mode)
+                                    editingItem = null
+                                },
+                                label = { Text(mode.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                )
                             )
-                        )
+                        }
                     }
                 }
 
@@ -387,19 +411,32 @@ fun HistoryScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
                 ) {
                     TextButton(onClick = { editingItem = null }) { Text("Cancel") }
-                    Button(
-                        onClick = {
-                            val saveLabel = if (showingRaw) "Raw" else item.toneLabel
-                            val originalBase = if (showingRaw) item.rawText.orEmpty() else item.text
-                            onEditSave(item.id, draft, saveLabel, originalBase)
-                            editingItem = null
-                        },
-                        enabled = draft.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) { Text("Save") }
+                    if (isPendingItem) {
+                        Button(
+                            onClick = {
+                                onTranscribePending(item)
+                                editingItem = null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) { Text("Transcribe") }
+                    } else {
+                        Button(
+                            onClick = {
+                                val saveLabel = if (showingRaw) "Raw" else item.toneLabel
+                                val originalBase = if (showingRaw) item.rawText.orEmpty() else item.text
+                                onEditSave(item.id, draft, saveLabel, originalBase)
+                                editingItem = null
+                            },
+                            enabled = draft.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) { Text("Save") }
+                    }
                 }
             }
         }
@@ -457,7 +494,7 @@ fun HistoryScreen(
                         }
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "FlowVoice Journal Export")
+                            putExtra(Intent.EXTRA_SUBJECT, "Swar Journal Export")
                             putExtra(Intent.EXTRA_TEXT, export)
                         }
                         runCatching {
@@ -545,7 +582,8 @@ fun HistoryScreen(
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             FlowVoiceAccessibilityService.copyToClipboard(context, item.text)
                             onShowMessage("Copied to clipboard.")
-                        }
+                        },
+                        onTranscribePending = { onTranscribePending(item) }
                     )
                     if (index < filtered.lastIndex) {
                         HorizontalDivider(
@@ -564,12 +602,14 @@ fun HistoryScreen(
 private fun TranscriptRow(
     transcript: Transcript,
     onOpen: () -> Unit,
-    onCopy: () -> Unit
+    onCopy: () -> Unit,
+    onTranscribePending: () -> Unit
 ) {
     val formattedDate = remember(transcript.createdAtMillis) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
             .format(Date(transcript.createdAtMillis))
     }
+    val isPending = transcript.toneLabel == "Pending"
 
     Row(
         modifier = Modifier
@@ -591,10 +631,15 @@ private fun TranscriptRow(
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis
             )
-            val wordsLabel = if (transcript.wordCount == 1) "1 word" else "${transcript.wordCount} words"
-            val isDegraded = transcript.toneLabel == "Raw" || transcript.toneLabel.endsWith("· 20B")
+            val metaText = if (isPending) {
+                "Pending · Offline clip · $formattedDate"
+            } else {
+                val wordsLabel = if (transcript.wordCount == 1) "1 word" else "${transcript.wordCount} words"
+                "${transcript.toneLabel} · $wordsLabel · $formattedDate"
+            }
+            val isDegraded = isPending || transcript.toneLabel == "Raw" || transcript.toneLabel.endsWith("· 20B")
             Text(
-                text = "${transcript.toneLabel} · $wordsLabel · $formattedDate",
+                text = metaText,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isDegraded) {
                     MaterialTheme.colorScheme.tertiary
@@ -605,13 +650,19 @@ private fun TranscriptRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        IconButton(onClick = onCopy) {
-            Icon(
-                imageVector = Icons.Outlined.ContentCopy,
-                contentDescription = "Copy note",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(19.dp)
-            )
+        if (isPending && transcript.audioPath != null) {
+            TextButton(onClick = onTranscribePending) {
+                Text("Transcribe", color = MaterialTheme.colorScheme.primary)
+            }
+        } else {
+            IconButton(onClick = onCopy) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "Copy note",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
         }
     }
 }

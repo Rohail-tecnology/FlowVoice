@@ -107,7 +107,8 @@ class DefaultTranscriptionRepository @Inject constructor(
                         settings.learnedCorrectionRules()
                     } else {
                         emptyList()
-                    }
+                    },
+                    alternateTranscript = response.alternateText
                 )
             )
             val polishMs = ((System.nanoTime() - polishStartNs) / 1_000_000L).coerceAtLeast(0L)
@@ -250,6 +251,107 @@ class DefaultTranscriptionRepository @Inject constructor(
         Result.success(transcript.copy(text = finalText, toneLabel = toneMode.label))
     }
 
+    override suspend fun savePendingOfflineClip(
+        audioFile: File,
+        settings: DictationSettings
+    ): Result<Transcript> = withContext(Dispatchers.IO) {
+        val savedPath = localAudioVault.savePendingClip(audioFile)
+            ?: return@withContext Result.failure(IllegalStateException("Could not save offline clip."))
+        audioFile.delete()
+        val entity = TranscriptEntity(
+            text = "Offline clip — tap Transcribe when online",
+            language = settings.shortLanguageBadge(),
+            durationSeconds = null,
+            createdAtMillis = System.currentTimeMillis(),
+            toneLabel = "Pending",
+            audioPath = savedPath
+        )
+        val id = transcriptDao.insert(entity)
+        Result.success(entity.copy(id = id).toDomain())
+    }
+
+    override suspend fun transcribePendingTranscript(
+        transcript: Transcript,
+        settings: DictationSettings
+    ): Result<Transcript> = withContext(Dispatchers.IO) {
+        val apiKey = secureKeyStore.getApiKey()
+            ?: return@withContext Result.failure(IllegalStateException("Add your Groq API key in Studio first."))
+        val clipPath = transcript.audioPath
+            ?: return@withContext Result.failure(IllegalStateException("Audio file is missing."))
+        val clipFile = File(clipPath)
+        if (!clipFile.exists() || clipFile.length() <= 44L) {
+            return@withContext Result.failure(IllegalStateException("Audio clip is no longer available."))
+        }
+
+        val sttStartNs = System.nanoTime()
+        val response = groqSttClient.transcribe(clipFile, apiKey, settings)
+            .getOrElse { return@withContext Result.failure(it) }
+        val sttMs = ((System.nanoTime() - sttStartNs) / 1_000_000L).coerceAtLeast(0L)
+        val rawClean = response.text.trim()
+        if (rawClean.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("No speech detected in saved clip."))
+        }
+
+        val polishStartNs = System.nanoTime()
+        val polishResult = groqTextCleanupClient.polish(
+            rawTranscript = rawClean,
+            apiKey = apiKey,
+            context = PolishContext(
+                toneMode = settings.toneMode,
+                polishModel = settings.polishModel,
+                isHinglish = settings.isHinglish,
+                isEnglishOnly = settings.selectedLanguageCodes() == setOf("en"),
+                removeFillers = settings.removeFillers,
+                customPrompt = settings.customPrompt,
+                vocabulary = settings.personalDictionaryList(),
+                languageHint = settings.languagePromptHint(),
+                learnedCorrections = if (settings.advancedLearningEnabled) {
+                    settings.learnedCorrectionRules()
+                } else {
+                    emptyList()
+                },
+                alternateTranscript = response.alternateText
+            )
+        )
+        val polishMs = ((System.nanoTime() - polishStartNs) / 1_000_000L).coerceAtLeast(0L)
+        val finalText = settings.applySnippets(polishResult.text)
+        val replayPath = if (settings.localAudioReplayEnabled) {
+            localAudioVault.saveClip(clipFile)
+        } else {
+            null
+        }
+        localAudioVault.deleteClip(clipPath)
+
+        val savedToneLabel = when (polishResult.status) {
+            PolishStatus.RAW_FALLBACK -> "Raw"
+            PolishStatus.FALLBACK_FAST_MODEL -> "${settings.toneMode.label} · 20B"
+            PolishStatus.POLISHED,
+            PolishStatus.SKIPPED_EXACT -> settings.toneMode.label
+        }
+        val updated = TranscriptEntity(
+            id = transcript.id,
+            text = finalText,
+            language = if (settings.isHinglish && polishResult.status != PolishStatus.RAW_FALLBACK) "hinglish" else response.language,
+            durationSeconds = response.durationSeconds,
+            createdAtMillis = transcript.createdAtMillis,
+            toneLabel = savedToneLabel,
+            rawText = rawClean,
+            sttModelLabel = if (response.usedAccuracyFallback) "v3 ↑" else if (settings.sttModel == SttModel.TURBO) "v3-turbo" else "v3",
+            polishModelLabel = when (polishResult.status) {
+                PolishStatus.POLISHED -> if (settings.polishModel == PolishModel.SMART) "120B" else "20B"
+                PolishStatus.FALLBACK_FAST_MODEL -> "20B ↓"
+                PolishStatus.RAW_FALLBACK -> "Raw"
+                PolishStatus.SKIPPED_EXACT -> "Exact"
+            },
+            avgLogProb = response.avgLogProb,
+            sttMillis = sttMs,
+            polishMillis = if (polishResult.status == PolishStatus.SKIPPED_EXACT) 0L else polishMs,
+            audioPath = replayPath
+        )
+        transcriptDao.updateEntity(updated)
+        Result.success(updated.toDomain())
+    }
+
     override suspend fun updateTranscriptText(id: Long, newText: String, toneLabel: String) =
         withContext(Dispatchers.IO) {
             transcriptDao.updateText(id, newText.trim(), toneLabel)
@@ -258,6 +360,11 @@ class DefaultTranscriptionRepository @Inject constructor(
     override suspend fun deleteTranscript(id: Long) = withContext(Dispatchers.IO) {
         localAudioVault.deleteClip(transcriptDao.getAudioPath(id))
         transcriptDao.deleteById(id)
+    }
+
+    override suspend fun deleteOlderThan(cutoffMillis: Long): Int = withContext(Dispatchers.IO) {
+        transcriptDao.getAudioPathsOlderThan(cutoffMillis).forEach { localAudioVault.deleteClip(it) }
+        transcriptDao.deleteOlderThan(cutoffMillis)
     }
 
     override suspend fun clearHistory() = withContext(Dispatchers.IO) {

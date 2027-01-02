@@ -66,7 +66,7 @@ class FlowVoiceTileService : TileService() {
     private fun syncTile(active: Boolean) {
         val tile = qsTile ?: return
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = "FlowVoice"
+        tile.label = "Swar"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = if (active) "Active" else "Off"
         }

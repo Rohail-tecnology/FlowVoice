@@ -383,10 +383,66 @@ class DictationViewModel @Inject constructor(
     fun updateSoundCues(enabled: Boolean) = updateSettings { it.copy(soundCuesEnabled = enabled) }
     fun updateAdvancedLearning(enabled: Boolean) = updateSettings { it.copy(advancedLearningEnabled = enabled) }
     fun clearLearnedCorrections() = updateSettings { it.copy(learnedCorrections = "") }
+    private val transcribingPendingIds = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
+
+    fun reloadSettings() {
+        val latest = secureKeyStore.loadSettings()
+        _uiState.update { state ->
+            if (state.settings == latest) state else state.copy(settings = latest)
+        }
+    }
+
+    fun cycleQuickLanguage() = updateSettings { it.copy(languageCode = it.nextQuickLanguageCode()) }
+    fun savePendingRetryOffline(onDone: (String) -> Unit) {
+        val file = pendingRetryFile ?: return
+        if (!file.exists()) {
+            pendingRetryFile = null
+            _uiState.update { it.copy(hasPendingRetry = false) }
+            onDone("No audio clip available.")
+            return
+        }
+        val settings = _uiState.value.settings
+        pendingRetryFile = null
+        _uiState.update { it.copy(hasPendingRetry = false, errorMessage = null) }
+        viewModelScope.launch {
+            repository.savePendingOfflineClip(file, settings)
+                .onSuccess { onDone("Saved offline in Journal.") }
+                .onFailure { onDone("Could not save offline clip.") }
+        }
+    }
+    fun transcribePending(transcript: Transcript, onDone: (String) -> Unit) {
+        if (!transcribingPendingIds.add(transcript.id)) {
+            onDone("Already transcribing this clip…")
+            return
+        }
+        val settings = _uiState.value.settings
+        viewModelScope.launch {
+            try {
+                repository.transcribePendingTranscript(transcript, settings)
+                    .onSuccess { onDone("Transcribed & saved.") }
+                    .onFailure { err -> onDone(err.message ?: "Still offline — clip kept safe.") }
+            } finally {
+                transcribingPendingIds.remove(transcript.id)
+            }
+        }
+    }
+    fun importVocabularyBackup(rawBackup: String, onDone: (String) -> Unit) {
+        val before = _uiState.value.settings
+        val after = before.mergingVocabularyBackup(rawBackup)
+        val addedDict = (after.personalDictionaryList().size - before.personalDictionaryList().size).coerceAtLeast(0)
+        val addedLearned = (after.learnedCorrectionRules().size - before.learnedCorrectionRules().size).coerceAtLeast(0)
+        val addedSnippets = (after.snippetRules().size - before.snippetRules().size).coerceAtLeast(0)
+        if (after == before) {
+            onDone("No new entries found in backup.")
+            return
+        }
+        updateSettings { after }
+        onDone("Imported +$addedDict terms, +$addedLearned fixes, +$addedSnippets snippets.")
+    }
     fun updateLocalAudioReplay(enabled: Boolean) {
         updateSettings { it.copy(localAudioReplayEnabled = enabled) }
         if (!enabled) {
-            viewModelScope.launch(Dispatchers.IO) { localAudioVault.clearAll() }
+            viewModelScope.launch(Dispatchers.IO) { localAudioVault.clearReplayClipsOnly() }
         }
     }
 
@@ -425,6 +481,18 @@ class DictationViewModel @Inject constructor(
             _uiState.update { state ->
                 if (state.latestTranscript?.id == id) state.copy(latestTranscript = null) else state
             }
+        }
+    }
+
+    fun deleteHistoryOlderThanDays(days: Int, onDone: (Int) -> Unit) {
+        val cutoff = System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L
+        viewModelScope.launch {
+            val count = repository.deleteOlderThan(cutoff)
+            _uiState.update { state ->
+                val latest = state.latestTranscript
+                if (latest != null && latest.createdAtMillis < cutoff) state.copy(latestTranscript = null) else state
+            }
+            onDone(count)
         }
     }
 

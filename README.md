@@ -1,21 +1,21 @@
 <div align="center">
 
-# FlowVoice
+# Swar
 
-**Private, studio-minimal voice dictation for Android — powered by your own Groq API key.**
+**Private, fast voice dictation for Android — powered by your own Groq API key.**
 
-Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. FlowVoice cleans up fillers, fixes self-corrections, switches tone per app, and inserts ready-to-send text right at your cursor.
+Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. Swar cleans up fillers, fixes self-corrections, switches tone per app, and inserts ready-to-send text right at your cursor.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.5.12-111111?style=flat-square" alt="Version v0.5.12" />
+  <img src="https://img.shields.io/badge/version-v0.6.1-111111?style=flat-square" alt="Version v0.6.1" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-1F883D?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Compose%20%26%20M3-18181B?style=flat-square" alt="Kotlin Jetpack Compose" />
-  <img src="https://img.shields.io/badge/APK-1.66%20MB%20R8-FF3B30?style=flat-square" alt="1.66 MB R8 APK" />
+  <img src="https://img.shields.io/badge/APK-1.68%20MB%20R8-FF3B30?style=flat-square" alt="1.68 MB R8 APK" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0969DA?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
-  <a href="https://github.com/Rohail-tecnology/FlowVoice/releases/latest"><strong>Download APK (v0.5.12)</strong></a>
+  <a href="https://github.com/Rohail-tecnology/FlowVoice/releases/latest"><strong>Download APK (Swar v0.6.1)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/Rohail-tecnology/FlowVoice/raw/media/FlowVoice-Ad-v2.mp4">Watch 16:9 Film (1080p60)</a>
   &nbsp;·&nbsp;
@@ -55,41 +55,42 @@ Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. FlowVoice clea
 
 ---
 
-## Why FlowVoice
+## Why Swar
 
-Most AI dictation apps charge **$8–$15/month**, lock you into an account, and store your transcripts on their servers. FlowVoice takes the opposite route:
+Most AI dictation apps charge **$8–$15/month**, lock you into an account, and store your transcripts on their servers. Swar takes the opposite route:
 
 - **No subscription, no word cap** — bring your own free [Groq](https://console.groq.com) API key (`whisper-large-v3-turbo` is `$0.04/hr`, `whisper-large-v3` is `$0.11/hr`).
-- **Built for Android first** — `1.66 MB` R8-shrunk APK, `16 KB` page-size aligned, native floating pill that glides above your keyboard without replacing Gboard.
-- **Roman Hinglish + multilingual** — speaks natural mixed Hindi–English in Latin letters without forcing Devanagari or rewriting your English sentences.
-- **Per-app tone switching** — `Prompt` in Antigravity/ChatGPT/Claude/Gemini (native & browser window title), `Casual` in WhatsApp/SMS, `Work` in Gmail/Outlook/Slack/LinkedIn.
-- **Zero fluff, full control** — `5s Undo` button right on the pill, `Raw (Undo AI)` diff view, STT/polish latency diagnostics, **Advanced learning** from your edits, and optional 24h local-only audio replay.
+- **Built for Android first** — `1.68 MB` R8-shrunk APK, `16 KB` page-size aligned, native floating pill that glides above your keyboard without replacing Gboard.
+- **Dual-Hypothesis Hinglish Fusion** — when `whisper-large-v3` upgrades a noisy clip, both transcripts are fused during polish so Hindi words and English/tech spellings both survive intact.
+- **Live language lock + zero-loss offline queue** — see and cycle `AUTO / HNG / EN / HI` right from the pill, notification, or Home header; timed-out or failed uploads save locally into Journal with 1-tap **Transcribe**.
+- **Per-app tone switching & practical daily tools** — `Prompt` in Antigravity/ChatGPT/Claude/Gemini, `Casual` in WhatsApp/SMS, `Work` in Gmail/Outlook/Slack/LinkedIn, auto media pause/resume, multi-line `{{date}}`/`{{time}}` snippets, plain-text vocabulary Export/Import, and `7d / 30d / All` Journal cleanup.
 
 ---
 
 ## Download Latest APK
 
-- **Latest Release:** [**FlowVoice `v0.5.12`**](https://github.com/Rohail-tecnology/FlowVoice/releases/latest)
-- **Direct APK file:** [**`FlowVoice-v0.5.12.apk` (1.66 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.12.apk)
+- **Latest Release:** [**Swar `v0.6.1`**](https://github.com/Rohail-tecnology/FlowVoice/releases/latest) *(formerly FlowVoice — installs right over `v0.5.x` with zero data loss)*
+- **Direct APK file:** [**`Swar-v0.6.1.apk` (1.68 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/Swar-v0.6.1.apk)
 
 | Detail | Value |
 | --- | --- |
-| Version | `0.5.12` (`versionCode 21`) |
+| Version | `0.6.1` (`versionCode 23`) |
+| Package ID | `com.flowvoice.app` *(unchanged for safe in-place upgrades)* |
 | Compatibility | Android 8.0+ (`minSdk 26`, `targetSdk 35`) |
 | Packaging | R8 full-mode · `16 KB` page-size aligned · RSA-4096 (`v2` + `v3`) |
 | Signing cert SHA-256 | `39051041a7fbb58c8a224b4dc470ceeb7775a474b21d8cf4bae9dd20fde0ecdf` |
-| APK file SHA-256 | `99d27d31b89962cde333e2db9c9a3bf1dda2ab6ed922cefbae6893b074ba64de` |
+| APK file SHA-256 | `a5861cb0a2367680ea19a67c36c90ca2eb05d85f30546a230015b31fb8caf8b6` |
 
 ---
 
 ## 2-Minute Setup
 
-1. Install **`FlowVoice-v0.5.12.apk`** (allow *Install unknown apps* if prompted).
+1. Install **`Swar-v0.6.1.apk`** (allow *Install unknown apps* if prompted).
 2. Create a free API key at [console.groq.com/keys](https://console.groq.com/keys) (starts with `gsk_`).
-3. Launch FlowVoice — the **3-step setup guide** configures your language/tone, verifies your key, runs a live sandbox test, and then unlocks **Display over apps** + **Accessibility**.
-4. Tap **Enable floating pill** (or add the **FlowVoice** Quick Settings tile).
+3. Launch Swar — the **3-step setup guide** configures your language/tone, verifies your key, runs a live sandbox test, and then unlocks **Display over apps** + **Accessibility**.
+4. Tap **Enable floating pill** (or add the **Swar** Quick Settings tile).
 
-> **Upgrading from an earlier version?** Install right over the existing APK to keep your encrypted key, notes, dictionary, and snippets. Replay setup anytime under **Studio → Appearance → Replay setup guide**.
+> **Upgrading from FlowVoice `v0.5.x`?** Install right over the existing APK to keep your encrypted key, notes, dictionary, learned fixes, and snippets. Replay setup anytime under **Studio → Appearance → Replay setup guide**.
 
 ---
 
@@ -183,7 +184,8 @@ app/src/
 
 | Version | Highlights |
 | --- | --- |
-| **`v0.5.12`** | **Engine v3.0 (quality & faithfulness):** speech-structure-preserving `WavSilenceCompressor` (shrinks long dead air `> 1.2s` to `0.36s` to stop silence hallucinations), `PolishFaithfulnessGuard` with 1 targeted repair retry (catches dropped lead-in instructions, deleted clauses, missing numbers, and English↔Hinglish flips), adaptive `medium` reasoning on Prompt/lists/self-corrections/long/Indic notes, 2–4 word phrase-loop collapse, Hindi/Hinglish list cues (`pehla… dusra…`), trailing watermark & low-conf noise filtering, Urdu-regression guard, 20/20 JVM unit tests |
+| **`v0.6.1`** | **Rebranded to Swar + zero-loss daily workflow:** Dual-Hypothesis Hinglish Fusion (`<alt_transcript>` fused when `whisper-large-v3` upgrades a clip), live language lock badge & 1-tap cycle (`AUTO / HNG / EN / HI`) on pill, notification & Home header (with `ON_RESUME` sync), Pending Offline Queue (`pending_*.wav` 30-day/30 MB cap, **Save offline** on Home, auto-save on retry timeout/service stop, 1-tap **Transcribe** with double-tap guard), auto media pause/resume (phone-call safe), multi-line `\n` & `{{date}}`/`{{time}}` snippets, plain-text dictionary/learned/snippet Export & Import, Journal `7d / 30d / All` cleanup, spoken `"scratch that"` / `"delete last sentence"`, `Home` tab cleanup, pending-clip stats fix, 22/22 JVM unit tests |
+| `v0.5.12` | **Engine v3.0 (quality & faithfulness):** speech-structure-preserving `WavSilenceCompressor` (shrinks long dead air `> 1.2s` to `0.36s` to stop silence hallucinations), `PolishFaithfulnessGuard` with 1 targeted repair retry (catches dropped lead-in instructions, deleted clauses, missing numbers, and English↔Hinglish flips), adaptive `medium` reasoning on Prompt/lists/self-corrections/long/Indic notes, 2–4 word phrase-loop collapse, Hindi/Hinglish list cues (`pehla… dusra…`), trailing watermark & low-conf noise filtering, Urdu-regression guard, 20/20 JVM unit tests |
 | `v0.5.11` | Preserves all preceding instructions, headings & context when formatting lists (especially `Prompt` mode); keeps mixed English–Hinglish intact without rewriting English or changing meaning; adds **Advanced learning** (local mistake→fix pairs from Journal edits fed to Whisper & polish, skipping emails/OTPs); filters leaked Romanized Hinglish in English-only mode; upgrades `Auto` language detection (`whisper-large-v3` retry on Urdu & low confidence); clearer plain-English setting descriptions; 16/16 JVM unit tests |
 | `v0.5.10` | Studio-hardware floating pill polish: single calibrated border per state (removed clashing double bevel ring), distinct `STARTING` border, cross-faded colors & continuous rotation centered during morphing, locked `46dp` height (zero vertical jump), magnetic edge snap without bounce glitch, `14dp` unclipped shadow padding, hidden-view animation guards, and optimized `2.44 MB` launch preview GIF |
 | `v0.5.9` | Fixed Hindi/English flipping & Hinglish meaning errors: English-only now blocks leaked Hindi/Urdu/Indic background music, smart `whisper-large-v3` + `language="hi"` retry on Urdu/misfired Hinglish detection, medium-effort Devanagari/Urdu→Hinglish transliteration with strict English preservation, and clearer language labels |

@@ -74,7 +74,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
@@ -106,10 +105,14 @@ fun HomeScreen(
     onToggleRecording: () -> Unit,
     onCancelRecording: () -> Unit,
     onRetryPending: () -> Unit,
+    onSaveOffline: () -> Unit,
     onDiscardPending: () -> Unit,
     onDismissError: () -> Unit,
     onOpenSettings: () -> Unit,
     onBubbleModeChange: (BubbleMode) -> Unit,
+    onCycleLanguage: () -> Unit,
+    onReloadSettings: () -> Unit,
+    onTranscribePending: (Transcript) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -129,6 +132,7 @@ fun HomeScreen(
                 hasOverlayPermission = PermissionHelper.hasOverlayPermission(context)
                 isAccessibilityOn = PermissionHelper.isAccessibilityEnabled(context)
                 isBatteryUnrestricted = PermissionHelper.isIgnoringBatteryOptimizations(context)
+                onReloadSettings()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -205,7 +209,7 @@ fun HomeScreen(
             ) {
                 FlowVoiceLogoBadge(size = 34.dp)
                 Text(
-                    text = "FlowVoice",
+                    text = "Swar",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -213,26 +217,43 @@ fun HomeScreen(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val active = isBubbleRunning || allCoreReady
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .background(
-                            color = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
-                            shape = CircleShape
-                        )
-                )
-                Text(
-                    text = when {
-                        isBubbleRunning -> "Pill active"
-                        allCoreReady -> "Ready"
-                        else -> "$readyCount/4 ready"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Surface(
+                    onClick = onCycleLanguage,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = uiState.settings.shortLanguageBadge(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val active = isBubbleRunning || allCoreReady
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .background(
+                                color = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                                shape = CircleShape
+                            )
+                    )
+                    Text(
+                        text = when {
+                            isBubbleRunning -> "Pill active"
+                            allCoreReady -> "Ready"
+                            else -> "$readyCount/4 ready"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -274,6 +295,9 @@ fun HomeScreen(
                                     Spacer(modifier = Modifier.size(4.dp))
                                     Text("Retry", color = MaterialTheme.colorScheme.onErrorContainer)
                                 }
+                                TextButton(onClick = onSaveOffline) {
+                                    Text("Save offline", color = MaterialTheme.colorScheme.onErrorContainer)
+                                }
                                 TextButton(onClick = onDiscardPending) {
                                     Text("Discard", color = MaterialTheme.colorScheme.onErrorContainer)
                                 }
@@ -293,7 +317,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             Text(
-                text = "${uiState.settings.sttModel.label} · ${uiState.settings.toneMode.label} · ${uiState.settings.shortLanguageSummary()}",
+                text = "${uiState.settings.sttModel.label} · ${uiState.settings.toneMode.label}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -463,49 +487,56 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(end = 10.dp)
                     )
+                    val isPendingLatest = transcript.toneLabel == "Pending"
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = transcript.formatMeta(prefix = transcript.toneLabel),
+                            text = if (isPendingLatest) "Pending · Offline clip" else transcript.formatMeta(prefix = transcript.toneLabel),
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isPendingLatest) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(
-                            onClick = {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, transcript.text)
+                        if (isPendingLatest && transcript.audioPath != null) {
+                            TextButton(onClick = { onTranscribePending(transcript) }) {
+                                Text("Transcribe", color = MaterialTheme.colorScheme.primary)
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, transcript.text)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(sendIntent, "Share note"))
+                                    }.onFailure { onShowMessage("No app available to share.") }
                                 }
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(sendIntent, "Share note"))
-                                }.onFailure { onShowMessage("No app available to share.") }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Share,
-                                contentDescription = "Share note",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                com.flowvoice.app.service.FlowVoiceAccessibilityService.copyToClipboard(
-                                    context,
-                                    transcript.text
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Share,
+                                    contentDescription = "Share note",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
                                 )
-                                onShowMessage("Copied to clipboard.")
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = "Copy note",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
-                            )
+                            IconButton(
+                                onClick = {
+                                    com.flowvoice.app.service.FlowVoiceAccessibilityService.copyToClipboard(
+                                        context,
+                                        transcript.text
+                                    )
+                                    onShowMessage("Copied to clipboard.")
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = "Copy note",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -723,16 +754,17 @@ private data class FlowStats(
 )
 
 private fun computeStats(history: List<Transcript>): FlowStats {
-    if (history.isEmpty()) return FlowStats(0, 0, 0, 0)
-    val totalWords = history.sumOf { it.wordCount }
+    val completed = history.filter { it.toneLabel != "Pending" }
+    if (completed.isEmpty()) return FlowStats(0, 0, 0, 0)
+    val totalWords = completed.sumOf { it.wordCount }
     val minutesSaved = max(1, ((totalWords / 40.0) - (totalWords / 150.0)).toInt())
 
-    val timed = history.filter { (it.durationSeconds ?: 0.0) >= 1.5 }
+    val timed = completed.filter { (it.durationSeconds ?: 0.0) >= 1.5 }
     val timedWords = timed.sumOf { it.wordCount }
     val timedSeconds = timed.sumOf { it.durationSeconds ?: 0.0 }
     val avgWpm = if (timedSeconds > 0.0) ((timedWords / timedSeconds) * 60.0).roundToInt() else 0
 
-    val dayKeys = history.map { millisToDayKey(it.createdAtMillis) }.toSortedSet(compareByDescending { it })
+    val dayKeys = completed.map { millisToDayKey(it.createdAtMillis) }.toSortedSet(compareByDescending { it })
     val today = millisToDayKey(System.currentTimeMillis())
     val cal = Calendar.getInstance()
     if (!dayKeys.contains(today)) {

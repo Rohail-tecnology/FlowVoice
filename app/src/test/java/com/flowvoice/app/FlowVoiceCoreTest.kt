@@ -481,4 +481,85 @@ class FlowVoiceCoreTest {
         assertFalse(SttHallucinationGuard.isSilentNoiseWord("invoice"))
         assertTrue(SttHallucinationGuard.isKnownHallucination("Translated by someone"))
     }
+
+    @Test
+    fun snippets_supportMultilineAndDynamicDateTokens_andBackupRoundTrips() {
+        // Fixed UTC timestamp: 2027-01-02T00:00:00Z
+        val fixedMillis = 1798848000000L
+        val original = DictationSettings(
+            personalDictionary = "Rohail, Antigravity",
+            learnedCorrections = "padding => wording",
+            snippetsText = "@sig => Best,\\nRohail\\n{{date}}"
+        )
+        val expanded = original.applySnippets("Thanks — @sig", nowMillis = fixedMillis)
+        assertTrue(expanded.startsWith("Thanks — Best,\nRohail\n"))
+        assertTrue(expanded.contains("2027"))
+        assertFalse(expanded.contains("{{date}}"))
+        assertFalse(expanded.contains("\\n"))
+
+        val backup = original.exportVocabularyBackup()
+        assertTrue(backup.contains("# Swar Backup"))
+        assertTrue(backup.contains("Rohail"))
+        assertTrue(backup.contains("padding => wording"))
+
+        val restored = DictationSettings(
+            personalDictionary = "rohail, Priya",
+            snippetsText = "@hi => Hello"
+        ).mergingVocabularyBackup(backup)
+        assertEquals(listOf("rohail", "Priya", "Antigravity"), restored.personalDictionaryList())
+        assertEquals(1, restored.learnedCorrectionRules().size)
+        assertEquals(2, restored.snippetRules().size)
+
+        assertTrue(com.flowvoice.app.data.remote.PolishFaithfulnessGuard.hasSelfCorrectionCue("send it today delete last sentence wait tomorrow"))
+        assertTrue(com.flowvoice.app.data.remote.PolishFaithfulnessGuard.hasSelfCorrectionCue("oops scratch that send Monday"))
+    }
+
+    @Test
+    fun languageBadge_cyclesCleanly_andAlternateFilterGuardsQuality() {
+        assertEquals("AUTO", DictationSettings(languageCode = "").shortLanguageBadge())
+        assertEquals("EN", DictationSettings(languageCode = "en").shortLanguageBadge())
+        assertEquals("HI", DictationSettings(languageCode = "hi").shortLanguageBadge())
+        assertEquals("HNG", DictationSettings(languageCode = "hinglish").shortLanguageBadge())
+        assertEquals("MR", DictationSettings(languageCode = "mr").shortLanguageBadge())
+
+        assertEquals("hinglish", DictationSettings(languageCode = "").nextQuickLanguageCode())
+        assertEquals("en", DictationSettings(languageCode = "hinglish").nextQuickLanguageCode())
+        assertEquals("hi", DictationSettings(languageCode = "en").nextQuickLanguageCode())
+        assertEquals("", DictationSettings(languageCode = "hi").nextQuickLanguageCode())
+        assertEquals("", DictationSettings(languageCode = "mr").nextQuickLanguageCode())
+
+        val stt = com.flowvoice.app.data.remote.GroqSttClient(OkHttpClient())
+        val hgl = DictationSettings(languageCode = "hinglish")
+        assertTrue(
+            stt.isUsefulAlternate(
+                winner = "Please send Priya the invoice kal subah tak.",
+                alternate = "Please send prayer the invoice kal subah tak.",
+                settings = hgl
+            )
+        )
+        // Identical text (modulo case/space) -> skip.
+        assertFalse(
+            stt.isUsefulAlternate(
+                winner = "Hello world",
+                alternate = "  hello   world ",
+                settings = hgl
+            )
+        )
+        // Tiny snippet vs full sentence -> skip.
+        assertFalse(
+            stt.isUsefulAlternate(
+                winner = "Please review the pull request before the standup tomorrow morning.",
+                alternate = "Please review",
+                settings = hgl
+            )
+        )
+        // Unexpected script in English-only mode -> skip.
+        assertFalse(
+            stt.isUsefulAlternate(
+                winner = "This is really bad and you should check it.",
+                alternate = "यह बहुत बुरा है आपको चेक करना होगा",
+                settings = DictationSettings(languageCode = "en")
+            )
+        )
+    }
 }
