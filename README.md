@@ -7,7 +7,7 @@
 Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. FlowVoice cleans up fillers, fixes self-corrections, switches tone per app, and inserts ready-to-send text right at your cursor.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.5.11-111111?style=flat-square" alt="Version v0.5.11" />
+  <img src="https://img.shields.io/badge/version-v0.5.12-111111?style=flat-square" alt="Version v0.5.12" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-1F883D?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Compose%20%26%20M3-18181B?style=flat-square" alt="Kotlin Jetpack Compose" />
   <img src="https://img.shields.io/badge/APK-1.66%20MB%20R8-FF3B30?style=flat-square" alt="1.66 MB R8 APK" />
@@ -15,7 +15,7 @@ Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. FlowVoice clea
 </p>
 
 <p>
-  <a href="https://github.com/Rohail-tecnology/FlowVoice/releases/latest"><strong>Download APK (v0.5.11)</strong></a>
+  <a href="https://github.com/Rohail-tecnology/FlowVoice/releases/latest"><strong>Download APK (v0.5.12)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/Rohail-tecnology/FlowVoice/raw/media/FlowVoice-Ad-v2.mp4">Watch 16:9 Film (1080p60)</a>
   &nbsp;·&nbsp;
@@ -69,22 +69,22 @@ Most AI dictation apps charge **$8–$15/month**, lock you into an account, and 
 
 ## Download Latest APK
 
-- **Latest Release:** [**FlowVoice `v0.5.11`**](https://github.com/Rohail-tecnology/FlowVoice/releases/latest)
-- **Direct APK file:** [**`FlowVoice-v0.5.11.apk` (1.66 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.11.apk)
+- **Latest Release:** [**FlowVoice `v0.5.12`**](https://github.com/Rohail-tecnology/FlowVoice/releases/latest)
+- **Direct APK file:** [**`FlowVoice-v0.5.12.apk` (1.66 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/FlowVoice-v0.5.12.apk)
 
 | Detail | Value |
 | --- | --- |
-| Version | `0.5.11` (`versionCode 20`) |
+| Version | `0.5.12` (`versionCode 21`) |
 | Compatibility | Android 8.0+ (`minSdk 26`, `targetSdk 35`) |
 | Packaging | R8 full-mode · `16 KB` page-size aligned · RSA-4096 (`v2` + `v3`) |
 | Signing cert SHA-256 | `39051041a7fbb58c8a224b4dc470ceeb7775a474b21d8cf4bae9dd20fde0ecdf` |
-| APK file SHA-256 | `0451528cf4a096aa0287ee2769d7761ba68280ce8524ee6ea9c8da53c32e11aa` |
+| APK file SHA-256 | `99d27d31b89962cde333e2db9c9a3bf1dda2ab6ed922cefbae6893b074ba64de` |
 
 ---
 
 ## 2-Minute Setup
 
-1. Install **`FlowVoice-v0.5.11.apk`** (allow *Install unknown apps* if prompted).
+1. Install **`FlowVoice-v0.5.12.apk`** (allow *Install unknown apps* if prompted).
 2. Create a free API key at [console.groq.com/keys](https://console.groq.com/keys) (starts with `gsk_`).
 3. Launch FlowVoice — the **3-step setup guide** configures your language/tone, verifies your key, runs a live sandbox test, and then unlocks **Display over apps** + **Accessibility**.
 4. Tap **Enable floating pill** (or add the **FlowVoice** Quick Settings tile).
@@ -118,10 +118,11 @@ Most AI dictation apps charge **$8–$15/month**, lock you into an account, and 
 - **Inline Command Mode** — long-press the pill to edit highlighted text (`Edit sel`), or the entire field when nothing is selected (`Cmd`).
 - **One-tap Retry pill** — holds failed uploads for `8s` (`Offline · Tap retry`) instead of dropping audio.
 
-**Transcription & Formatting Engine**
-- Clean `16 kHz` mono PCM WAV (`VOICE_RECOGNITION`), streaming `80 Hz` high-pass filter, `-6 dBFS` peak normalization (up to `6×` whisper gain), and zero frame trimming.
-- Deterministic list formatting (`1. / 2. / 3.` and `- `) across all non-Exact tones, self-correction resolution, and accidental stutter cleanup (`"quality and quality"` → `"quality"` while keeping valid doubles like `"sign in in"` and `"better and better"`).
-- Unicode-safe **background-music & foreign-script hallucination guard** — blocks CJK/Korean/Japanese/Cyrillic/music watermarks when you haven't selected those languages, and filters leaked Romanized Hinglish words in English-only mode.
+**Transcription & Formatting Engine (Engine v3.0)**
+- Clean `16 kHz` mono PCM WAV (`VOICE_RECOGNITION`), streaming `80 Hz` high-pass filter, `-6 dBFS` peak normalization (up to `6×` whisper gain), and **speech-structure-preserving silence compression** (keeps short pauses `< 1.2s` intact for punctuation, shrinks dead air to `0.36s` to stop silence hallucinations).
+- **Zero-latency Faithfulness Guard** catches dropped lead-in instructions before lists, deleted clauses, missing multi-digit numbers (outside self-corrections), and English↔Hinglish flipping — with one targeted repair retry or safe raw fallback.
+- Adaptive `reasoning_effort` (`low` for quick notes, `medium` for `Prompt`, lists, self-corrections, Indic scripts, and long dictations), English + Hindi/Hinglish list cues (`pehla… dusra…`, `पहला… दूसरा…`), self-correction resolution, and single-word + 2–4 word phrase-loop stutter cleanup.
+- Unicode-safe **background-music & foreign-script hallucination guard** — blocks CJK/Korean/Japanese/Cyrillic/music watermarks, trailing YouTube credits, low-confidence single-word silence noise, and leaked Romanized Hinglish in English-only mode.
 - **Snippets** (`trigger => replacement`), **Personal dictionary**, and **Advanced learning** — safely extracts focused mistake→fix pairs from your Journal edits (stored locally on device, skipping emails/OTPs) and feeds them to Whisper and AI polish.
 
 **Studio & Journal**
@@ -167,7 +168,7 @@ apksigner sign --ks /path/to/release.jks --ks-key-alias <alias> \
 ```text
 app/src/
 ├── main/java/com/flowvoice/app/
-│   ├── data/        # PCM recorder, audio vault, chimes, Keystore, Room, Groq clients
+│   ├── data/        # PCM recorder, silence compressor, vault, Keystore, Room, Groq clients
 │   ├── di/          # Hilt module & non-destructive Room migrations (2→3, 3→4)
 │   ├── domain/      # Models, AppToneResolver, snippets, DictionaryLearner, CorrectionLearner
 │   ├── service/     # Floating pill overlay, AccessibilityService, Quick Tile
@@ -182,7 +183,8 @@ app/src/
 
 | Version | Highlights |
 | --- | --- |
-| **`v0.5.11`** | Preserves all preceding instructions, headings & context when formatting lists (especially `Prompt` mode); keeps mixed English–Hinglish intact without rewriting English or changing meaning; adds **Advanced learning** (local mistake→fix pairs from Journal edits fed to Whisper & polish, skipping emails/OTPs); filters leaked Romanized Hinglish in English-only mode; upgrades `Auto` language detection (`whisper-large-v3` retry on Urdu & low confidence); clearer plain-English setting descriptions; 16/16 JVM unit tests |
+| **`v0.5.12`** | **Engine v3.0 (quality & faithfulness):** speech-structure-preserving `WavSilenceCompressor` (shrinks long dead air `> 1.2s` to `0.36s` to stop silence hallucinations), `PolishFaithfulnessGuard` with 1 targeted repair retry (catches dropped lead-in instructions, deleted clauses, missing numbers, and English↔Hinglish flips), adaptive `medium` reasoning on Prompt/lists/self-corrections/long/Indic notes, 2–4 word phrase-loop collapse, Hindi/Hinglish list cues (`pehla… dusra…`), trailing watermark & low-conf noise filtering, Urdu-regression guard, 20/20 JVM unit tests |
+| `v0.5.11` | Preserves all preceding instructions, headings & context when formatting lists (especially `Prompt` mode); keeps mixed English–Hinglish intact without rewriting English or changing meaning; adds **Advanced learning** (local mistake→fix pairs from Journal edits fed to Whisper & polish, skipping emails/OTPs); filters leaked Romanized Hinglish in English-only mode; upgrades `Auto` language detection (`whisper-large-v3` retry on Urdu & low confidence); clearer plain-English setting descriptions; 16/16 JVM unit tests |
 | `v0.5.10` | Studio-hardware floating pill polish: single calibrated border per state (removed clashing double bevel ring), distinct `STARTING` border, cross-faded colors & continuous rotation centered during morphing, locked `46dp` height (zero vertical jump), magnetic edge snap without bounce glitch, `14dp` unclipped shadow padding, hidden-view animation guards, and optimized `2.44 MB` launch preview GIF |
 | `v0.5.9` | Fixed Hindi/English flipping & Hinglish meaning errors: English-only now blocks leaked Hindi/Urdu/Indic background music, smart `whisper-large-v3` + `language="hi"` retry on Urdu/misfired Hinglish detection, medium-effort Devanagari/Urdu→Hinglish transliteration with strict English preservation, and clearer language labels |
 | `v0.5.8` | Pre-publish quality & reliability audit: word-boundary tone detection, safer Urdu/Hindi/music filtering, odd-byte WAV normalization fix, serialized start/stop chimes, field-scoped Undo & clipboard clear fix, RTL/status-bar pill positioning & touch-race fixes, atomic onboarding key verification, async MediaPlayer cleanup, and regression tests |

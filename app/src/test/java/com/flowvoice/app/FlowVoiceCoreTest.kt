@@ -337,4 +337,148 @@ class FlowVoiceCoreTest {
         assertTrue(settings.buildWhisperPrompt()?.contains("wording") == true)
         assertTrue(settings.buildWhisperPrompt()?.contains("Rohail") == true)
     }
+
+    @Test
+    fun wavSilenceCompressor_shrinksLongDeadAirButKeepsShortPausesAndSpeech() {
+        val frameBytes = 320 * 2 // 20 ms at 16 kHz 16-bit mono
+        fun makeFrames(count: Int, amp: Short): ByteArray {
+            val out = ByteArray(count * frameBytes)
+            if (amp == 0.toShort()) return out
+            for (f in 0 until count) {
+                val base = f * frameBytes
+                for (s in 0 until 320) {
+                    val v = if ((s / 4) % 2 == 0) amp else (-amp).toShort()
+                    out[base + s * 2] = (v.toInt() and 0xFF).toByte()
+                    out[base + s * 2 + 1] = ((v.toInt() shr 8) and 0xFF).toByte()
+                }
+            }
+            return out
+        }
+
+        // Speech (20f) + long dead silence (120f = 2.4s) + speech (20f) => should compress significantly.
+        val longGapPcm = makeFrames(20, 4000) + makeFrames(120, 0) + makeFrames(20, 4000)
+        val compressed = com.flowvoice.app.data.audio.WavSilenceCompressor.compressPcm(longGapPcm)
+        assertNotNull(compressed)
+        assertTrue(compressed!!.size < longGapPcm.size)
+        // Must still contain both speech bursts plus comfortable pause padding (> 50 frames = 1.0s).
+        assertTrue(compressed.size >= 50 * frameBytes)
+
+        // Short natural pause (30f = 0.6s) => untouched (returns null).
+        val shortGapPcm = makeFrames(20, 4000) + makeFrames(30, 0) + makeFrames(20, 4000)
+        assertNull(com.flowvoice.app.data.audio.WavSilenceCompressor.compressPcm(shortGapPcm))
+
+        // Pure quiet silence => untouched (never deletes quiet/ambiguous audio).
+        assertNull(com.flowvoice.app.data.audio.WavSilenceCompressor.compressPcm(makeFrames(100, 0)))
+    }
+
+    @Test
+    fun polishFaithfulnessGuard_catchesDroppedInstructionsNumbersShrinkageAndLangFlip() {
+        val promptCtx = com.flowvoice.app.data.remote.PolishContext(toneMode = ToneMode.PROMPT)
+        val origPrompt = "Refactor the settings screen to keep all existing options first keep the header visible second add a reset button third test dark mode"
+        // Dropped lead-in sentence -> MUST catch.
+        assertNotNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = origPrompt,
+                polished = "1. Keep the header visible\n2. Add a reset button\n3. Test dark mode",
+                context = promptCtx,
+                hasFormattingCue = true
+            )
+        )
+        // Preserved lead-in sentence -> PASS.
+        assertNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = origPrompt,
+                polished = "Refactor the settings screen to keep all existing options:\n1. Keep the header visible\n2. Add a reset button\n3. Test dark mode",
+                context = promptCtx,
+                hasFormattingCue = true
+            )
+        )
+
+        // Dropped spoken number without self-correction -> MUST catch.
+        assertNotNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = "Pay invoice 4820 before 3:30 pm tomorrow.",
+                polished = "Pay the invoice before tomorrow.",
+                context = com.flowvoice.app.data.remote.PolishContext(toneMode = ToneMode.CLEAN),
+                hasFormattingCue = false
+            )
+        )
+        // Leading-zero time formatting (03:30 -> 3:30) and comma formatting (1500 -> 1,500) -> PASS.
+        assertNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = "Send 1500 rupees before 03:30 pm.",
+                polished = "Send 1,500 rupees before 3:30 pm.",
+                context = com.flowvoice.app.data.remote.PolishContext(toneMode = ToneMode.CLEAN),
+                hasFormattingCue = false
+            )
+        )
+        // Self-correction replacement (4:00 actually no 3:30) -> PASS.
+        assertNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = "Meet at 4:00 actually no at 3:30.",
+                polished = "Meet at 3:30.",
+                context = com.flowvoice.app.data.remote.PolishContext(toneMode = ToneMode.CLEAN),
+                hasFormattingCue = false
+            )
+        )
+
+        // Pure English rewritten into Hinglish in Hinglish mode -> MUST catch.
+        assertNotNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = "Please check the login screen before shipping tomorrow.",
+                polished = "Yeh login screen kal shipping se pehle check karna hai.",
+                context = com.flowvoice.app.data.remote.PolishContext(toneMode = ToneMode.CASUAL, isHinglish = true),
+                hasFormattingCue = false
+            )
+        )
+        // Mixed English-Hinglish preserved -> PASS.
+        assertNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = "Please keep the English text. Yeh WhatsApp pe baat karte waqt hua.",
+                polished = "Please keep the English text. Yeh WhatsApp pe baat karte waqt hua.",
+                context = com.flowvoice.app.data.remote.PolishContext(toneMode = ToneMode.CASUAL, isHinglish = true),
+                hasFormattingCue = false
+            )
+        )
+        // English-only leak of Hindi/Hinglish -> MUST catch.
+        assertNotNull(
+            com.flowvoice.app.data.remote.PolishFaithfulnessGuard.check(
+                original = "Check the build status.",
+                polished = "Check the build status. Yeh bahut bura hai.",
+                context = com.flowvoice.app.data.remote.PolishContext(toneMode = ToneMode.CLEAN, isEnglishOnly = true),
+                hasFormattingCue = false
+            )
+        )
+    }
+
+    @Test
+    fun cleanupClient_collapsesPhraseLoopsStripsPreamblesAndDetectsHinglishLists() {
+        val client = GroqTextCleanupClient(OkHttpClient())
+        assertEquals(
+            "I was thinking about sending the invoice tonight.",
+            client.sanitizeOutput(
+                "I was thinking I was thinking about sending the invoice tonight.",
+                "I was thinking I was thinking about sending the invoice tonight."
+            )
+        )
+        assertEquals(
+            "Fix the login flow.",
+            client.sanitizeOutput("Sure, here's the cleaned transcript: Fix the login flow.", "fix the login flow")
+        )
+        assertTrue(client.detectFormattingHint("Isme pehla header fix karo dusra button add karo")?.contains("numbered") == true)
+        assertTrue(client.detectFormattingHint("पहला लॉगिन ठीक करो दूसरा टेस्ट चलाओ")?.contains("numbered") == true)
+        assertTrue(client.detectFormattingHint("Point ek charger point do bottle")?.contains("numbered") == true)
+        assertTrue(com.flowvoice.app.data.remote.PolishFaithfulnessGuard.hasSelfCorrectionCue("kal aana hai nahi parso"))
+        assertTrue(com.flowvoice.app.data.remote.PolishFaithfulnessGuard.hasSelfCorrectionCue("meet at 4 actually no 3:30"))
+    }
+
+    @Test
+    fun sttGuard_detectsForeignWatermarksAndSilentNoiseWords() {
+        assertTrue(SttHallucinationGuard.isForeignWatermark("谢谢观看", emptySet()))
+        assertFalse(SttHallucinationGuard.isForeignWatermark("谢谢观看", setOf("zh")))
+        assertTrue(SttHallucinationGuard.isSilentNoiseWord("You."))
+        assertTrue(SttHallucinationGuard.isSilentNoiseWord("bye-bye!"))
+        assertFalse(SttHallucinationGuard.isSilentNoiseWord("invoice"))
+        assertTrue(SttHallucinationGuard.isKnownHallucination("Translated by someone"))
+    }
 }

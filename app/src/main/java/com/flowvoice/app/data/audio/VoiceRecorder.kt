@@ -191,8 +191,10 @@ class VoiceRecorder @Inject constructor(
             )
         }
 
-        // Gently normalize quiet recordings without ever trimming a frame or loading whole WAV into RAM.
+        // Gently normalize quiet recordings without losing frames, then shrink long dead pauses
+        // (>1.2s -> 0.35s) so Whisper stops hallucinating during silence while keeping punctuation rhythm.
         runCatching { normalizeWavStreaming(validFile) }
+        runCatching { WavSilenceCompressor.compressFile(validFile) }
         Result.success(validFile)
     }
 
@@ -498,4 +500,186 @@ class VoiceRecorder @Inject constructor(
         const val TARGET_PEAK_INT = 16_400 // ~ -6 dBFS headroom
         const val MAX_NORMALIZE_GAIN = 6.0f
     }
+}
+
+/**
+ * Pure-Kotlin speech-structure-preserving silence compressor (20 ms frames, 16 kHz mono 16-bit PCM).
+ * - Keeps all natural short pauses (<= 1.2s) intact so Whisper keeps accurate sentence punctuation.
+ * - Shrinks long dead-air gaps (> 1.2s) down to ~0.36s with 160 ms hangover padding and a 10 ms fade
+ *   so there are zero audible clicks and zero clipped word onsets/tails.
+ * - Bails out untouched if fewer than 4 voiced frames exist or output would shrink below 0.36s.
+ */
+internal object WavSilenceCompressor {
+    private const val WAV_HEADER_BYTES = 44
+    private const val SAMPLE_RATE = 16_000
+    private const val FRAME_SAMPLES = 320 // 20 ms
+    private const val FRAME_BYTES = FRAME_SAMPLES * 2
+    private const val MAX_KEEP_SILENCE_FRAMES = 60 // 1.20 s
+    private const val TARGET_SILENCE_FRAMES = 18 // 0.36 s
+    private const val HANGOVER_FRAMES = 8 // 160 ms before/after speech
+    private const val FADE_SAMPLES = 160 // 10 ms linear crossfade at splice edges
+    private const val MIN_VOICED_FRAMES = 4 // 80 ms
+    private const val MIN_OUTPUT_FRAMES = 18 // 360 ms
+    private const val MIN_THRESHOLD_RMS = 180.0
+    private const val MAX_THRESHOLD_RMS = 1_400.0
+    private const val NOISE_MULTIPLIER = 2.6
+
+    fun compressFile(file: File): Boolean {
+        val len = file.length()
+        if (len <= WAV_HEADER_BYTES + FRAME_BYTES * MAX_KEEP_SILENCE_FRAMES) return false
+        val pcmBytes = (len - WAV_HEADER_BYTES).toInt()
+        if (pcmBytes <= 0 || pcmBytes.toLong() != len - WAV_HEADER_BYTES) return false
+        val data = ByteArray(pcmBytes)
+        file.inputStream().use { input ->
+            var skipped = 0L
+            while (skipped < WAV_HEADER_BYTES) {
+                val s = input.skip(WAV_HEADER_BYTES - skipped)
+                if (s <= 0) {
+                    if (input.read() == -1) return false
+                    skipped++
+                } else {
+                    skipped += s
+                }
+            }
+            var offset = 0
+            while (offset < pcmBytes) {
+                val r = input.read(data, offset, pcmBytes - offset)
+                if (r <= 0) break
+                offset += r
+            }
+            if (offset < FRAME_BYTES) return false
+        }
+        val compressed = compressPcm(data) ?: return false
+        if (compressed.size >= data.size) return false
+        val temp = File(file.parentFile, "${file.name}.vad")
+        return try {
+            temp.outputStream().use { out ->
+                out.write(buildHeader(compressed.size.toLong()))
+                out.write(compressed)
+            }
+            if (temp.renameTo(file)) true else {
+                temp.delete()
+                false
+            }
+        } catch (_: Exception) {
+            temp.delete()
+            false
+        }
+    }
+
+    /** Returns compressed 16-bit LE PCM bytes, or null when no long dead pause should be altered. */
+    fun compressPcm(pcm: ByteArray): ByteArray? {
+        val frameCount = pcm.size / FRAME_BYTES
+        if (frameCount <= MAX_KEEP_SILENCE_FRAMES) return null
+
+        val frameRms = DoubleArray(frameCount)
+        for (f in 0 until frameCount) {
+            var sum = 0.0
+            val base = f * FRAME_BYTES
+            var i = 0
+            while (i < FRAME_BYTES) {
+                val s = ((pcm[base + i + 1].toInt() shl 8) or (pcm[base + i].toInt() and 0xFF)).toShort()
+                sum += s.toDouble() * s.toDouble()
+                i += 2
+            }
+            frameRms[f] = sqrt(sum / FRAME_SAMPLES)
+        }
+
+        val sortedRms = frameRms.copyOf().also { it.sort() }
+        val p10 = sortedRms[(frameCount / 10).coerceIn(0, frameCount - 1)]
+        val threshold = (p10 * NOISE_MULTIPLIER).coerceIn(MIN_THRESHOLD_RMS, MAX_THRESHOLD_RMS)
+
+        val voiced = BooleanArray(frameCount)
+        var voicedCount = 0
+        for (f in 0 until frameCount) {
+            if (frameRms[f] >= threshold) {
+                voicedCount++
+                val lo = max(0, f - HANGOVER_FRAMES)
+                val hi = min(frameCount - 1, f + HANGOVER_FRAMES)
+                for (k in lo..hi) voiced[k] = true
+            }
+        }
+        if (voicedCount < MIN_VOICED_FRAMES) return null
+
+        val keptRanges = mutableListOf<IntRange>()
+        var didCompress = false
+        var f = 0
+        while (f < frameCount) {
+            if (voiced[f]) {
+                val start = f
+                while (f < frameCount && voiced[f]) f++
+                keptRanges.add(start until f)
+            } else {
+                val start = f
+                while (f < frameCount && !voiced[f]) f++
+                val silenceLen = f - start
+                if (silenceLen > MAX_KEEP_SILENCE_FRAMES) {
+                    val isEdge = start == 0 || f == frameCount
+                    val keepLen = if (isEdge) min(TARGET_SILENCE_FRAMES / 2, silenceLen) else TARGET_SILENCE_FRAMES
+                    val half = keepLen / 2
+                    if (isEdge) {
+                        if (start == 0) keptRanges.add((f - keepLen) until f)
+                        else keptRanges.add(start until (start + keepLen))
+                    } else {
+                        keptRanges.add(start until (start + half))
+                        keptRanges.add((f - (keepLen - half)) until f)
+                    }
+                    didCompress = true
+                } else {
+                    keptRanges.add(start until f)
+                }
+            }
+        }
+
+        if (!didCompress) return null
+        val totalFrames = keptRanges.sumOf { it.last - it.first + 1 }
+        if (totalFrames < MIN_OUTPUT_FRAMES) return null
+
+        val out = ByteArray(totalFrames * FRAME_BYTES)
+        var outOffset = 0
+        var prevEnd = -1
+        for (range in keptRanges) {
+            val byteStart = range.first * FRAME_BYTES
+            val byteLen = (range.last - range.first + 1) * FRAME_BYTES
+            System.arraycopy(pcm, byteStart, out, outOffset, byteLen)
+            if (prevEnd != -1 && range.first != prevEnd + 1) {
+                // Smooth splice seam to prevent clicks across shortened dead air.
+                applyEdgeFade(out, max(0, outOffset - FADE_SAMPLES * 2), outOffset, fadeIn = false)
+                applyEdgeFade(out, outOffset, min(out.size, outOffset + FADE_SAMPLES * 2), fadeIn = true)
+            }
+            outOffset += byteLen
+            prevEnd = range.last
+        }
+        return out
+    }
+
+    private fun applyEdgeFade(buf: ByteArray, startByte: Int, endByte: Int, fadeIn: Boolean) {
+        val sampleCount = (endByte - startByte) / 2
+        if (sampleCount <= 1) return
+        for (s in 0 until sampleCount) {
+            val factor = if (fadeIn) s.toFloat() / sampleCount else (sampleCount - s).toFloat() / sampleCount
+            val idx = startByte + s * 2
+            val raw = ((buf[idx + 1].toInt() shl 8) or (buf[idx].toInt() and 0xFF)).toShort()
+            val scaled = (raw * factor).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            buf[idx] = (scaled and 0xFF).toByte()
+            buf[idx + 1] = ((scaled shr 8) and 0xFF).toByte()
+        }
+    }
+
+    private fun buildHeader(pcmBytes: Long): ByteArray =
+        ByteBuffer.allocate(WAV_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt((pcmBytes + 36).toInt())
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1)
+            putShort(1)
+            putInt(SAMPLE_RATE)
+            putInt(SAMPLE_RATE * 2)
+            putShort(2)
+            putShort(16)
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(pcmBytes.toInt())
+        }.array()
 }

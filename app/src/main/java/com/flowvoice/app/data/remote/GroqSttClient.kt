@@ -121,19 +121,23 @@ class GroqSttClient @Inject constructor(
             val primaryWrongLang = settings.isHinglish &&
                 SttHallucinationGuard.isMisfiredLanguageForHinglish(primary.language)
             val primaryHasDevanagari = SttHallucinationGuard.hasDevanagariScript(primary.text)
+            val primaryLowConfEnglishInHinglish = settings.isHinglish &&
+                primary.language?.lowercase(Locale.ROOT) in setOf("english", "en") &&
+                primary.avgLogProb != null && primary.avgLogProb < HINGLISH_ENGLISH_MISFIRE_LOGPROB
             val lowConfThreshold = when {
                 settings.isHinglish -> HINGLISH_LOW_CONFIDENCE_LOGPROB
                 isAutoMode -> AUTO_LOW_CONFIDENCE_LOGPROB
                 else -> LOW_CONFIDENCE_LOGPROB
             }
 
-            val forceHindiRetry = (settings.isHinglish && (primaryHasUrdu || primaryWrongLang)) ||
+            val forceHindiRetry = (settings.isHinglish && (primaryHasUrdu || primaryWrongLang || primaryLowConfEnglishInHinglish)) ||
                 ((settings.selectedLanguageCodes() == setOf("hi") || isAutoMode) && primaryHasUrdu)
 
             val shouldTurboFallback = settings.adaptiveAccuracyFallback &&
                 settings.sttModel == SttModel.TURBO && (
                     primary.text.isBlank() ||
-                        (primary.avgLogProb != null && primary.avgLogProb < lowConfThreshold) ||
+                        primary.avgLogProb == null ||
+                        primary.avgLogProb < lowConfThreshold ||
                         (settings.isHinglish && primaryHasDevanagari)
                     )
 
@@ -141,7 +145,7 @@ class GroqSttClient @Inject constructor(
                 return@runCatching primary
             }
 
-            // Force language="hi" only when auto-detect misfired to Urdu or another non-en/hi language.
+            // Force language="hi" when auto-detect misfired to Urdu, an unrelated language, or low-conf English in Hinglish.
             val retryLanguageOverride = if (forceHindiRetry) "hi" else null
             val upgraded = runCatching {
                 executeTranscription(
@@ -154,6 +158,10 @@ class GroqSttClient @Inject constructor(
             }.getOrNull() ?: return@runCatching primary
 
             val upgradedHasUrdu = SttHallucinationGuard.hasUrduOrArabicScript(upgraded.text)
+            // Never accept a fallback that newly introduces Urdu/Arabic script over a non-Urdu primary result.
+            if (upgradedHasUrdu && !primaryHasUrdu) {
+                return@runCatching primary
+            }
             val upgradedWrongLang = settings.isHinglish &&
                 SttHallucinationGuard.isMisfiredLanguageForHinglish(upgraded.language)
             val upgradedHasDevanagari = SttHallucinationGuard.hasDevanagariScript(upgraded.text)
@@ -164,6 +172,7 @@ class GroqSttClient @Inject constructor(
                     (primaryHasUrdu && !upgradedHasUrdu) ||
                     (primaryWrongLang && !upgradedWrongLang) ||
                     (primaryHasDevanagari && !upgradedHasDevanagari && (settings.isHinglish || latinOnly)) ||
+                    (primaryLowConfEnglishInHinglish && (upgraded.avgLogProb ?: -10.0) > (primary.avgLogProb ?: -10.0) + 0.08) ||
                     (upgraded.avgLogProb ?: -10.0) > (primary.avgLogProb ?: -10.0) + 0.05
                 )
 
@@ -302,12 +311,19 @@ class GroqSttClient @Inject constructor(
                 (noSpeechProb > NO_SPEECH_DROP_THRESHOLD && avgLogProb < SILENT_LOGPROB_THRESHOLD) ||
                     (noSpeechProb > HIGH_NO_SPEECH_THRESHOLD && avgLogProb < HIGH_NO_SPEECH_LOGPROB)
             val isRepetitionLoop = compressionRatio > MAX_COMPRESSION_RATIO
-            val isWatermark = SttHallucinationGuard.isKnownHallucination(segText) &&
-                noSpeechProb > ARTIFACT_NO_SPEECH_THRESHOLD
+            val isForeignWatermark = SttHallucinationGuard.isForeignWatermark(segText, allowedLanguageCodes)
+            val isTrailingWatermark = SttHallucinationGuard.isKnownHallucination(segText) && (
+                noSpeechProb > ARTIFACT_NO_SPEECH_THRESHOLD ||
+                    (keptTexts.isNotEmpty() && (noSpeechProb > TRAILING_NO_SPEECH_THRESHOLD || avgLogProb < TRAILING_WATERMARK_LOGPROB))
+                )
+            val isSilentNoiseWord = SttHallucinationGuard.isSilentNoiseWord(segText) &&
+                noSpeechProb > SILENT_NOISE_WORD_PROB
             val isMusicNoise = SttHallucinationGuard.isMusicOrNoiseTag(segText)
             val isUnexpectedScript = SttHallucinationGuard.hasUnexpectedScript(segText, allowedLanguageCodes)
 
-            if (isSilentHallucination || isRepetitionLoop || isWatermark || isMusicNoise || isUnexpectedScript) {
+            if (isSilentHallucination || isRepetitionLoop || isForeignWatermark || isTrailingWatermark ||
+                isSilentNoiseWord || isMusicNoise || isUnexpectedScript
+            ) {
                 continue
             }
 
@@ -360,12 +376,16 @@ class GroqSttClient @Inject constructor(
         const val LOW_CONFIDENCE_LOGPROB = -0.80
         const val AUTO_LOW_CONFIDENCE_LOGPROB = -0.60
         const val HINGLISH_LOW_CONFIDENCE_LOGPROB = -0.55
+        const val HINGLISH_ENGLISH_MISFIRE_LOGPROB = -0.70
         // Balanced thresholds block background-music hallucinations while sparing noisy fan/traffic speech.
         const val NO_SPEECH_DROP_THRESHOLD = 0.72
         const val SILENT_LOGPROB_THRESHOLD = -0.80
         const val HIGH_NO_SPEECH_THRESHOLD = 0.88
         const val HIGH_NO_SPEECH_LOGPROB = -0.50
         const val ARTIFACT_NO_SPEECH_THRESHOLD = 0.30
+        const val TRAILING_NO_SPEECH_THRESHOLD = 0.15
+        const val TRAILING_WATERMARK_LOGPROB = -0.60
+        const val SILENT_NOISE_WORD_PROB = 0.65
         const val MAX_COMPRESSION_RATIO = 2.8
 
         val WAV_MEDIA_TYPE = "audio/wav".toMediaType()
@@ -442,11 +462,16 @@ internal object SttHallucinationGuard {
         "продолжение следует", "подписывайтесь на канал", "amara.org", "www.mooji.org"
     )
 
+    private val SILENT_NOISE_WORDS = setOf(
+        "you", "bye", "bye-bye", "bye bye", "okay", "ok", "so", "hmm", "hm", "uh", "um", "ah", "oh", "thanks", "thank you"
+    )
+
     private val HALLUCINATION_SUBSTRINGS = listOf(
         "subtitles by ",
         "transcribed by ",
         "captioning by ",
         "subtítulos por ",
+        "translated by ",
         "amara.org",
         "谢谢观看",
         "感谢观看",
@@ -465,6 +490,24 @@ internal object SttHallucinationGuard {
         if (normalized.isEmpty()) return false
         return normalized in KNOWN_HALLUCINATIONS ||
             HALLUCINATION_SUBSTRINGS.any { it in normalized }
+    }
+
+    fun isForeignWatermark(text: String, allowedLanguageCodes: Set<String> = emptySet()): Boolean {
+        val normalized = text
+            .lowercase(Locale.ROOT)
+            .replace(UNICODE_EDGE_PUNCT_REGEX, "")
+            .trim()
+        if (normalized.isEmpty()) return false
+        val allowForeign = allowedLanguageCodes.any { it in setOf("zh", "ja", "ko", "ru") }
+        return !allowForeign && normalized in FOREIGN_WATERMARKS
+    }
+
+    fun isSilentNoiseWord(text: String): Boolean {
+        val normalized = text
+            .lowercase(Locale.ROOT)
+            .replace(UNICODE_EDGE_PUNCT_REGEX, "")
+            .trim()
+        return normalized in SILENT_NOISE_WORDS
     }
 
     fun isMusicOrNoiseTag(text: String): Boolean =
@@ -489,6 +532,11 @@ internal object SttHallucinationGuard {
         val norm = detectedLanguage?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return false
         return norm !in VALID_HINGLISH_DETECTED_LANGS
     }
+
+    fun countUnambiguousRomanHinglishWords(text: String): Int =
+        ASCII_WORD_REGEX.findAll(text.lowercase(Locale.ROOT))
+            .map { it.value }
+            .count { it in UNAMBIGUOUS_ROMAN_HINGLISH_WORDS }
 
     fun isDominantRomanHinglish(text: String): Boolean {
         val words = ASCII_WORD_REGEX.findAll(text.lowercase(Locale.ROOT)).map { it.value }.toList()
