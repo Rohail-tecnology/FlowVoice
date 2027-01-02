@@ -15,20 +15,18 @@ Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. Swar cleans up
 </p>
 
 <p>
-  <a href="https://github.com/Rohail-tecnology/FlowVoice/releases/latest"><strong>Download APK (Swar v0.6.2)</strong></a>
+  <a href="https://github.com/Rohail-tecnology/Swar/releases/latest"><strong>Download APK (Swar v0.6.2)</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/Rohail-tecnology/FlowVoice/raw/media/FlowVoice-Ad-v2.mp4">Watch 16:9 Film (1080p60)</a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/Rohail-tecnology/FlowVoice/raw/media/FlowVoice-Reel-9x16.mp4">Watch 9:16 Reel</a>
+  <a href="https://github.com/Rohail-tecnology/Swar/raw/apk/Swar-v0.6.2.apk">Direct APK (1.68 MB)</a>
 </p>
 
 <br />
 
-<a href="https://github.com/Rohail-tecnology/FlowVoice/raw/media/FlowVoice-Ad-v2.mp4">
-  <img src="https://raw.githubusercontent.com/Rohail-tecnology/FlowVoice/media/FlowVoice-Ad-v2-Preview.gif" width="100%" alt="FlowVoice launch video preview — tap to watch full 1080p60 video with sound" />
+<a href="https://github.com/Rohail-tecnology/Swar/releases/latest">
+  <img src="https://raw.githubusercontent.com/Rohail-tecnology/Swar/media/Swar-Preview.gif" width="100%" alt="Swar overview — logo, floating pill, Hinglish + English fusion, offline queue, and core features" />
 </a>
 
-<sub><em>Tap the preview above to play the full 1080p60 launch film with audio.</em></sub>
+<sub><em>Swar v0.6.2 overview — logo, floating pill, Hinglish + English fusion, offline queue, and core features (943 KB GIF).</em></sub>
 
 </div>
 
@@ -36,22 +34,11 @@ Speak naturally in WhatsApp, Gmail, Antigravity, Slack, or Notes. Swar cleans up
 
 ## Visuals
 
-<table>
-  <tr>
-    <td width="60%" align="center">
-      <img src="https://raw.githubusercontent.com/Rohail-tecnology/FlowVoice/media/FlowVoice-Logo-Preview.png" width="100%" alt="FlowVoice Acoustic Aperture adaptive app icon and Material You monochrome mask" />
-      <br />
-      <sub><strong>Acoustic Aperture Icon</strong> — adaptive masks &amp; Android 13+ monochrome</sub>
-    </td>
-    <td width="40%" align="center">
-      <a href="https://github.com/Rohail-tecnology/FlowVoice/raw/media/FlowVoice-Reel-9x16.mp4">
-        <img src="https://raw.githubusercontent.com/Rohail-tecnology/FlowVoice/media/FlowVoice-Reel-9x16-Preview.gif" width="220" alt="FlowVoice 9:16 vertical reel preview" />
-      </a>
-      <br />
-      <sub><strong>9:16 Reel</strong> — tap for full 1080×1920p60 video</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Rohail-tecnology/Swar/media/FlowVoice-Logo-Preview.png" width="65%" alt="Swar Acoustic Aperture adaptive app icon and Material You monochrome mask" />
+  <br />
+  <sub><strong>Acoustic Aperture Icon</strong> — adaptive masks &amp; Android 13+ monochrome</sub>
+</p>
 
 ---
 
@@ -69,8 +56,8 @@ Most AI dictation apps charge **$8–$15/month**, lock you into an account, and 
 
 ## Download Latest APK
 
-- **Latest Release:** [**Swar `v0.6.2`**](https://github.com/Rohail-tecnology/FlowVoice/releases/latest) *(formerly FlowVoice — installs right over `v0.5.x` / `v0.6.1` with zero data loss)*
-- **Direct APK file:** [**`Swar-v0.6.2.apk` (1.68 MB)**](https://github.com/Rohail-tecnology/FlowVoice/raw/apk/Swar-v0.6.2.apk)
+- **Latest Release:** [**Swar `v0.6.2`**](https://github.com/Rohail-tecnology/Swar/releases/latest) *(formerly FlowVoice — installs right over `v0.5.x` / `v0.6.1` with zero data loss)*
+- **Direct APK file:** [**`Swar-v0.6.2.apk` (1.68 MB)**](https://github.com/Rohail-tecnology/Swar/raw/apk/Swar-v0.6.2.apk)
 
 | Detail | Value |
 | --- | --- |
